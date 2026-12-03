@@ -2,7 +2,7 @@
 # từ ngoài (xem docker-compose.yml). docker-cli ở đây chỉ là CLIENT — orchestrator gọi `docker compose` cho
 # khách qua socket passthrough (/var/run/docker.sock mount từ host), không có dockerd trong image này
 # (ADR-0039 quyết định 7: nhốt daemon-client vào container là vô nghĩa, nó gọi ra quyền cao nhất của host).
-FROM python:3.13-slim@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # git: orchestrator tạo/merge worktree cho ticket khách (workspace.py). gh: mở PR thật lên repo khách
 # (github_pr.py). docker-cli (không có dockerd): gọi `docker compose` cho khách (deploy.py, ADR-0039).
