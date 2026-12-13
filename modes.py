@@ -85,6 +85,15 @@ def complete_auto(root, step):
     return _mark(root, step, (AUTO,))
 
 
+def refresh_allowance(root):
+    """Refresh only an already completed check after a successful fresh scan."""
+    p = load(root)
+    if not p['mode'] or _pending(p) is not None or 'allowance' not in p['done']:
+        raise ValueError('Complete the initial allowance check first')
+    p['done']['allowance'] = now().isoformat()
+    _save(root, p)
+
+
 def allowance_age(p):
     t = p['done'].get('allowance')
     return None if not t else (now() - datetime.datetime.fromisoformat(t)).total_seconds()

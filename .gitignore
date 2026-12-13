@@ -14,3 +14,7 @@ oci/
 worker.log
 capacity.jsonl
 capacity.lock
+free-tier.json
+.state-*.tmp
+*.registration
+capacity.tmp

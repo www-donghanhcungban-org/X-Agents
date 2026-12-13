@@ -2,7 +2,8 @@
 import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html, importlib.util, hashlib, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
-from worker import validate
+from worker import validate, summary, launch_inputs, check_allowance as validate_cost
+from account import account_stage
 import modes, payment, capacity
 try: import registration  # absent in the Docker image: signup assistant needs a desktop browser
 except ImportError: registration=None
@@ -26,6 +27,16 @@ def tail():
         f.seek(max(0,p.stat().st_size-32768))
         return "\n".join(f.read().decode(errors="replace").splitlines()[-50:])
 
+def verify_account():
+    import oci
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None:
+            raise ValueError("Worker already running")
+        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        cfg = oci.config.from_file(profile_name=config.get("profile", "DEFAULT"))
+        return account_stage(oci, cfg, ROOT, record_free=True)
+
+
 def start():
     global PROCESS
     with LOCK:
@@ -34,12 +45,15 @@ def start():
         validate(config)
         modes.gate(ROOT,config)
         if read_state().get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
+        validate_cost(config)
+        launch_inputs(config, ROOT)
         with (ROOT/"worker.log").open("a") as log:
             PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
 
 def check_allowance():
     """Read-only OCI check; writes the computed remaining allowance into config.json."""
     with LOCK:
+        if PROCESS and PROCESS.poll() is None: raise ValueError("Pause the worker before refreshing the allowance")
         r=subprocess.run([sys.executable,str(SCRIPT.with_name("allowance.py")),"--config","config.json","--write-config"],cwd=ROOT,capture_output=True,text=True,timeout=180)
     if r.returncode!=0: raise ValueError((r.stdout+r.stderr).strip()[-1500:] or "Allowance check failed")
     return json.loads(r.stdout)
@@ -126,6 +140,15 @@ def stop():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: PROCESS.terminate()
 
+def reconcile():
+    """Read OCI and adopt one matching tagged instance; never launch."""
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None: raise ValueError("Stop the worker before reconciliation")
+        r = subprocess.run([sys.executable, str(SCRIPT), '--reconcile'], cwd=ROOT,
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode: raise ValueError('Reconciliation failed; check worker configuration and OCI access')
+        return json.loads(r.stdout)
+
 PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text()
 
 class Handler(BaseHTTPRequestHandler):
@@ -143,14 +166,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
         if path=="/api/registration/history": return self.send(200,json.dumps({"entries":history_load()},ensure_ascii=False))
         if path=="/api/registration": return self.send(200,json.dumps(reg_info()))
-        if path=="/api/capacity": return self.send(200,json.dumps(capacity.load_stats(ROOT)))
+        if path=="/api/capacity":
+            shape=parse_qs(urlsplit(self.path).query).get('shape',['2-12'])[0]
+            try: return self.send(200,json.dumps(capacity.load_stats(ROOT,shape=shape)))
+            except ValueError: return self.send(400,'{"error":"Invalid shape"}')
         if path=="/api/card":
             q=parse_qs(urlsplit(self.path).query)
             try: return self.send(200,json.dumps(payment.assess((q.get("kind") or [""])[0],(q.get("pin") or ["0"])[0]=="1")))
             except ValueError as e: return self.send(400,json.dumps({"error":str(e)}))
         if path=="/api/mode": return self.send(200,json.dumps(modes.describe(ROOT)))
         if path=="/api/status":
-            return self.send(200,json.dumps({"state":read_state(),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
+            return self.send(200,json.dumps({"state":summary(read_state()),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
         self.send(404,"{}")
     def do_POST(self):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
@@ -158,15 +184,30 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path=="/api/registration/profile":
                 n=int(self.headers.get("Content-Length") or 0)
-                if n>16384: raise ValueError("Dữ liệu quá lớn")
+                if not 0 <= n <= 16384: raise ValueError("Dữ liệu quá lớn")
                 data=json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(data,dict): raise ValueError("Dữ liệu không hợp lệ")
                 reg_save(data); return self.send(200,'{"ok":true}')
             if u.path=="/api/registration/launch": reg_launch(); return self.send(200,'{"ok":true}')
             if u.path=="/api/registration/history/delete": history_delete((q.get("id") or [""])[0]); return self.send(200,'{"ok":true}')
             if u.path=="/api/registration/delete": reg_delete(); return self.send(200,'{"ok":true}')
+            if u.path == "/api/account":
+                try: stage = verify_account()
+                except FileNotFoundError: return self.send(503, json.dumps({"error":"Không tìm thấy cấu hình OCI hoặc config.json trên máy dashboard."}))
+                except Exception as e: return self.send(503, json.dumps({"error":"Không xác minh được OCI. Kiểm tra profile, quyền đọc subscription và kết nối.", "error_type":type(e).__name__}))
+                return self.send(200, json.dumps({"stage": stage}))
+            if u.path=="/api/prepare":
+                with LOCK:
+                    if PROCESS and PROCESS.poll() is None:
+                        raise ValueError("Pause the worker first")
+                    result = subprocess.run([sys.executable, str(SCRIPT), "--prepare-existing"],
+                                            cwd=ROOT, capture_output=True, text=True, timeout=180)
+                    if result.returncode:
+                        raise ValueError("Kiểm tra profile OCI, quyền đọc, subnet, image, khóa SSH và trạng thái cũ. Chạy worker.py --prepare-existing để xem chi tiết.")
+                    return self.send(200, json.dumps(json.loads(result.stdout)))
             if u.path=="/api/start": start()
             elif u.path=="/api/stop": stop()
+            elif u.path=="/api/reconcile": return self.send(200,json.dumps(reconcile()))
             elif u.path=="/api/mode": modes.select(ROOT,(q.get("mode") or [""])[0])
             elif u.path=="/api/step": modes.complete_manual(ROOT,(q.get("id") or [""])[0])
             elif u.path=="/api/allowance": return self.send(200,json.dumps(check_allowance()))

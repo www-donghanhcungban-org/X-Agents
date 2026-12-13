@@ -9,3 +9,7 @@ state.json
 progress.json
 capacity.jsonl
 capacity.lock
+free-tier.json
+.state-*.tmp
+*.registration
+capacity.tmp

@@ -5,6 +5,7 @@ shape in every region the tenancy is subscribed to, appends samples to capacity.
 computes availability statistics. It cannot see regions the tenancy is not subscribed to and it
 does not measure signup approval; see LIMITATIONS.
 """
+import hashlib
 import argparse, collections, datetime, fcntl, json, pathlib, random, time
 import modes
 
@@ -24,25 +25,61 @@ def _parse(ts):
     return datetime.datetime.fromisoformat(ts)
 
 
+def remaining(sdk, cfg, compartment, ad, auth):
+    """AD-scoped A1 service limits, independent of hardware and free billing."""
+    try:
+        client = sdk.limits.LimitsClient(cfg, retry_strategy=sdk.retry.NoneRetryStrategy(), **auth)
+        def read(name):
+            value = client.get_resource_availability(
+                service_name='compute', limit_name='standard-a1-' + name + '-count',
+                compartment_id=compartment, availability_domain=ad).data.available
+            if type(value) is not int or value < 0:
+                raise ValueError("Missing availability")
+            return value
+        return {'ocpu_left': read('core'), 'ram_left': read('memory')}
+    except Exception as error:
+        return {'quota_error': type(error).__name__}
+
+
 def probe(profile, c, sdk=None, now=None):
     """One sampling pass over all subscribed regions and ADs. Returns a list of sample dicts."""
     if sdk is None:
         import oci as sdk
+    if any(type(c[k]) not in (int, float) or not 0 < c[k] <= 1024 for k in ('ocpus', 'memory_gb')):
+        raise ValueError('Invalid A1 sampling shape')
     now = (now or modes.now()).isoformat()
-    cfg = sdk.config.from_file(profile_name=profile)
+    auth = {}
+    if c.get('capacity_auth') == 'instance_principal':
+        signer = sdk.auth.signers.InstancePrincipalsSecurityTokenSigner()
+        cfg = {'tenancy': signer.tenancy_id, 'region': signer.region}
+        auth = {'signer': signer}
+    elif c.get('capacity_auth', 'profile') == 'profile':
+        cfg = sdk.config.from_file(profile_name=profile)
+    else:
+        raise ValueError('Unknown capacity_auth')
     tenancy = cfg['tenancy']  # capacity reports are created against the root compartment
-    regions = sdk.identity.IdentityClient(cfg).list_region_subscriptions(tenancy).data
+    compartment = c.get('compartment_id')
+    if not compartment or compartment == 'REPLACE':
+        compartment = tenancy
+    scope = hashlib.sha256(json.dumps([tenancy, compartment, SHAPE, c['ocpus'], c['memory_gb']]).encode()).hexdigest()
+    regions = sdk.identity.IdentityClient(cfg, **auth).list_region_subscriptions(tenancy).data
     out = []
     for r in regions:
         if getattr(r, 'status', 'READY') != 'READY': continue
         rcfg = dict(cfg, region=r.region_name)
-        base = {'ts': now, 'region': r.region_name, 'home': bool(r.is_home_region)}
+        base = {'ts': now, 'scope': scope, 'ocpus': c['ocpus'], 'memory_gb': c['memory_gb'], 'region': r.region_name, 'home': bool(r.is_home_region)}
         try:
-            ads = [a.name for a in sdk.identity.IdentityClient(rcfg).list_availability_domains(tenancy).data]
-            compute = sdk.core.ComputeClient(rcfg, retry_strategy=sdk.retry.NoneRetryStrategy())
+            ads = [a.name for a in sdk.identity.IdentityClient(rcfg, **auth).list_availability_domains(tenancy).data]
+            compute = sdk.core.ComputeClient(rcfg, retry_strategy=sdk.retry.NoneRetryStrategy(), **auth)
         except sdk.exceptions.ServiceError as e:
             out.append({**base, 'ad': '*', 'status': 'ERROR', 'error': '%s %s' % (e.status, getattr(e, 'code', ''))}); continue
+        except Exception as e:
+            out.append({**base, 'ad': '*', 'status': 'ERROR', 'error': type(e).__name__})
+            continue
+        if not ads:
+            out.append({**base, 'ad': '*', 'status': 'ERROR', 'error': 'No domains'})
         for ad in ads:
+            row = {**base, 'ad': ad, **remaining(sdk, rcfg, compartment, ad, auth)}
             m = sdk.core.models
             details = m.CreateComputeCapacityReportDetails(
                 compartment_id=tenancy, availability_domain=ad,
@@ -51,10 +88,12 @@ def probe(profile, c, sdk=None, now=None):
             try:
                 avail = compute.create_compute_capacity_report(details).data.shape_availabilities
                 a = avail[0] if avail else None
-                out.append({**base, 'ad': ad, 'status': a.availability_status if a else 'ERROR',
-                            'available_count': (a.available_count or 0) if a else 0})
+                out.append({**row, 'status': a.availability_status if a else 'ERROR',
+                            'available_count': a.available_count if a else None})
             except sdk.exceptions.ServiceError as e:
-                out.append({**base, 'ad': ad, 'status': 'ERROR', 'error': '%s %s' % (e.status, getattr(e, 'code', ''))})
+                out.append({**row, 'status': 'ERROR', 'error': '%s %s' % (e.status, getattr(e, 'code', ''))})
+            except Exception as e:
+                out.append({**row, 'status': 'ERROR', 'error': type(e).__name__})
     return out
 
 
@@ -63,7 +102,11 @@ def load(path):
     if not p.exists(): return []
     rows = []
     for line in p.read_text().splitlines():
-        try: rows.append(json.loads(line))
+        try:
+            row = json.loads(line)
+            if (isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ('ts','region','ad','status'))
+                    and _parse(row['ts']).utcoffset() is not None):
+                rows.append(row)
         except ValueError: continue  # tolerate a torn last line
     return rows
 
@@ -80,9 +123,88 @@ def record(path, samples, now=None):
         tmp = p.with_suffix('.tmp'); tmp.write_text(''.join(json.dumps(r) + '\n' for r in kept)); tmp.replace(p)
 
 
+def region_snapshot(samples, now):
+    """Use a single pass. Never carry a positive reading through an API failure."""
+    if not samples:
+        return {'regions': [], 'stale': True, 'sampled_at': None}
+    stamp = max(_parse(s['ts']) for s in samples)
+    stale = (now - stamp).total_seconds() > 1200
+    regions = {}
+    for s in samples:
+        if _parse(s['ts']) != stamp:
+            continue
+        r = regions.setdefault(s['region'], dict(region=s['region'], home=s['home'],
+            domains=0, measured=0, quota_slots=0, available_ads=0, slots=0, best_ad=None, best_slots=0, details=[]))
+        r['domains'] += 1
+        count = 0 if s['status'] == FULL else s.get('available_count')
+        slots = None
+        if (s['status'] in (AVAILABLE, FULL) and 'ocpu_left' in s and 'ram_left' in s):
+            quota = int(min(s['ocpu_left'] // s['ocpus'], s['ram_left'] // s['memory_gb']))
+            r['measured'] += 1
+            r['quota_slots'] += quota
+            r['available_ads'] += int(s['status'] == AVAILABLE and quota > 0)
+            if type(count) is int and count >= 0:
+                slots = min(count, quota)
+                if r['slots'] is not None:
+                    r['slots'] += slots
+                if slots > r['best_slots']:
+                    r.update(best_ad=s['ad'], best_slots=slots)
+            else:
+                r['slots'] = None
+        r['details'].append(dict(ad=s['ad'], status=s['status'], hosts=count,
+            ocpus=s.get('ocpu_left'), ram_gb=s.get('ram_left'), slots=slots,
+            quota_error=s.get('quota_error')))
+    rows = list(regions.values())
+    for r in rows:
+        r['complete'] = r['measured'] == r['domains']
+        if stale or not r['complete']:
+            r.update(slots=None, quota_slots=None, available_ads=None)
+        if r['slots'] is None:
+            r.update(best_ad=None, best_slots=None)
+    rows.sort(key=lambda r: (r['quota_slots'] is None, not r['available_ads'],
+                             r['slots'] is None, -(r['slots'] or 0), -(r['quota_slots'] or 0), r['region']))
+    return dict(regions=rows, sampled_at=stamp.isoformat(), stale=stale,
+                shape=[samples[-1].get('ocpus'), samples[-1].get('memory_gb')])
+
+
+def rank_regions(samples, now, min_samples):
+    """Count each regional observation once regardless of the number of ADs."""
+    rounds = collections.defaultdict(dict)
+    for row in samples:
+        rounds[row['region'], _parse(row['ts'])][row['ad']] = row
+    regions = {}
+    for (region, stamp), domains in sorted(rounds.items()):
+        item = regions.setdefault(region, dict(region=region, home=bool(next(iter(domains.values())).get('home')),
+                                                positive=0, measured=0, unknown=0, last_available=None))
+        values = list(domains.values())
+        available = any(x['status'] == AVAILABLE and
+                        (x.get('available_count') is None or x['available_count'] > 0)
+                        for x in values)
+        if available:
+            item['positive'] += 1
+            item['last_available'] = stamp.isoformat()
+        if available or all(x['status'] == FULL for x in values):
+            item['measured'] += 1
+        else:
+            item['unknown'] += 1
+        item['current'] = available
+        item['stale'] = (now - stamp).total_seconds() > 1200
+    for r in regions.values():
+        total = r['measured'] + r['unknown']
+        r['ranked'] = (not r['stale'] and r['positive'] > 0 and r['measured'] >= min_samples
+                       and r['measured'] >= 0.8 * total)
+        r['ratio'] = round(r['positive'] / total, 4)
+    return sorted(regions.values(), key=lambda r: (not r['ranked'], -r['ratio'],
+                                                   -r['measured'], r['region']))
+
+
 def stats(samples, now=None, window_days=7, min_samples=12):
     """Pure: availability statistics per (region, AD) over the window."""
     now = now or modes.now(); cutoff = now - datetime.timedelta(days=window_days)
+    samples = [s for s in samples if cutoff <= _parse(s['ts']) <= now]
+    if samples:
+        scope = max(samples, key=lambda s: _parse(s['ts'])).get('scope')
+        samples = [s for s in samples if s.get('scope') == scope]
     g = {}; errors = collections.Counter()
     for s in samples:
         try: t = _parse(s['ts'])
@@ -92,10 +214,12 @@ def stats(samples, now=None, window_days=7, min_samples=12):
             if s['status'] == 'ERROR': errors['%s @ %s: %s' % (s['region'], s['ad'], s.get('error', '?'))] += 1
             continue  # HARDWARE_NOT_SUPPORTED etc. are not capacity signals
         d = g.setdefault((s['region'], s['ad']), {'region': s['region'], 'ad': s['ad'], 'home': bool(s.get('home')), 'n': 0, 'avail': 0,
-                                                 'count_sum': 0, 'last_ts': None, 'last_status': None, 'last_available_at': None,
+                                                 'count_sum': 0, 'known': 0, 'last_ts': None, 'last_status': None, 'last_available_at': None,
                                                  'hours': collections.defaultdict(lambda: [0, 0])})
         ok = s['status'] == AVAILABLE
-        d['n'] += 1; d['avail'] += ok; d['count_sum'] += s.get('available_count', 0) if ok else 0
+        d['n'] += 1; d['avail'] += ok; d['count_sum'] += (s.get('available_count') or 0) if ok else 0
+        if ok and s.get('available_count') is not None:
+            d['known'] += 1
         if d['last_ts'] is None or t >= d['last_ts']: d['last_ts'], d['last_status'] = t, s['status']
         if ok and (d['last_available_at'] is None or t > d['last_available_at']): d['last_available_at'] = t
         h = d['hours'][t.astimezone(datetime.timezone.utc).hour]; h[0] += ok; h[1] += 1
@@ -105,26 +229,32 @@ def stats(samples, now=None, window_days=7, min_samples=12):
         groups.append({'region': d['region'], 'ad': d['ad'], 'home': d['home'], 'free_allowance_applies': d['home'],
                        'samples': d['n'], 'ranked': d['n'] >= min_samples,
                        'availability_ratio': round(d['avail'] / d['n'], 3),
-                       'avg_available_count': round(d['count_sum'] / d['avail'], 1) if d['avail'] else 0,
+                       'avg_available_count': round(d['count_sum'] / d['known'], 1) if d['known'] else None,
                        'last_status': d['last_status'],
                        'last_available_at': d['last_available_at'].isoformat() if d['last_available_at'] else None,
                        'best_hours_utc': [h for h, _ in hrs]})
-    groups.sort(key=lambda x: (not x['ranked'], -x['availability_ratio'], -x['avg_available_count'], -x['samples']))
+    groups.sort(key=lambda x: (not x['ranked'], -x['availability_ratio'], -(x['avg_available_count'] or 0), -x['samples']))
     ranked = [x for x in groups if x['ranked']]
     pick = lambda xs: next(iter(xs), None)
-    return {'window_days': window_days, 'min_samples': min_samples, 'groups': groups,
+    return {**region_snapshot(samples, now), 'regional_history': rank_regions(samples, now, min_samples),
+            'window_days': window_days, 'min_samples': min_samples, 'groups': groups,
             'best_overall': pick(ranked), 'best_for_free_allowance': pick([x for x in ranked if x['free_allowance_applies']]),
             'errors': [{'what': k, 'count': v} for k, v in errors.most_common(5)], 'limitations': LIMITATIONS}
 
 
 def cycle(data_dir, c, sdk=None, now=None):
-    samples = probe(c.get('profile', 'DEFAULT'), c, sdk=sdk, now=now)
-    record(pathlib.Path(data_dir) / 'capacity.jsonl', samples, now=now)
+    samples = []
+    for cpu, ram, filename in ((2, 12, 'capacity.jsonl'), (4, 24, 'capacity-4-24.jsonl')):
+        rows = probe(c.get('profile', 'DEFAULT'), dict(c, ocpus=cpu, memory_gb=ram), sdk=sdk, now=now)
+        record(pathlib.Path(data_dir) / filename, rows, now=now)
+        samples.extend(rows)
     return samples
 
 
-def load_stats(data_dir, **kw):
-    return stats(load(pathlib.Path(data_dir) / 'capacity.jsonl'), **kw)
+def load_stats(data_dir, shape='2-12', **kw):
+    files = {'2-12': 'capacity.jsonl', '4-24': 'capacity-4-24.jsonl'}
+    if shape not in files: raise ValueError('Unknown shape')
+    return stats(load(pathlib.Path(data_dir) / files[shape]), **kw)
 
 
 def watch(config, data_dir, interval, sleep=time.sleep, max_cycles=None):
@@ -141,10 +271,11 @@ def watch(config, data_dir, interval, sleep=time.sleep, max_cycles=None):
                 c = json.loads(pathlib.Path(config).read_text())
                 s = cycle(data_dir, c)
                 print('%s sampled %d AD(s); available: %d' % (modes.now().isoformat(), len(s), sum(x['status'] == AVAILABLE for x in s)), flush=True)
-                backoff = 0
+                failed = not s or all(x['status'] == 'ERROR' or 'quota_error' in x for x in s)
+                backoff = min(backoff * 2 or interval, 3600) if failed else 0
             except Exception as e:  # keep watching; never crash the loop on a transient API error
                 backoff = min(backoff * 2 or interval, 3600); print('Capacity sample failed:', type(e).__name__, flush=True)
-            if max_cycles is None or n < max_cycles: sleep(max(interval, backoff) * random.uniform(0.9, 1.1))
+            if max_cycles is None or n < max_cycles: sleep(max(interval, backoff) * random.uniform(1, 1.1))
     finally:
         lock.close()
 
@@ -152,7 +283,7 @@ def watch(config, data_dir, interval, sleep=time.sleep, max_cycles=None):
 if __name__ == '__main__':
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument('action', choices=('once', 'watch', 'stats')); a.add_argument('--config', default='config.json')
-    a.add_argument('--data', default='.'); a.add_argument('--interval', type=int, default=900)
+    a.add_argument('--data', default='.'); a.add_argument('--interval', type=int, default=300)
     a.add_argument('--window-days', type=int, default=7)
     r = a.parse_args()
     try:

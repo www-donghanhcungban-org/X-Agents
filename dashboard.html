@@ -69,8 +69,8 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 <label class="f"><span>Tỉnh / Thành phố trực thuộc TW</span><input id="state"></label>
 <label class="f"><span>ZIP Code đã xác minh (5 số)</span><input id="postal_code" inputmode="numeric" maxlength="5"></label>
 <label class="f"><span>Cloud Account Name (nếu có)</span><input id="account_name"></label>
-<label class="f"><span>Home Region</span><input id="home_region" list="regions" value="Singapore"></label>
-<datalist id="regions"><option value="Singapore"><option value="Japan East (Tokyo)"><option value="Japan Central (Osaka)"><option value="South Korea Central (Seoul)"></datalist>
+<label class="f"><span>Home Region</span><input id="home_region" list="signup-regions" value="Singapore"></label>
+<datalist id="signup-regions"><option value="Singapore"><option value="Japan East (Tokyo)"><option value="Japan Central (Osaka)"><option value="South Korea Central (Seoul)"></datalist>
 <small>Tên vùng phải khớp đúng danh sách của Oracle; nếu không khớp, trợ lý để bạn tự chọn. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ dùng ở vùng gốc. Xác minh ZIP từ nguồn bưu chính chính thức.</small>
 <label class="chk"><input type="checkbox" id="owner"> Tôi là chủ tài khoản, đủ điều kiện và chỉ đăng ký một tài khoản bằng thông tin thật.</label>
 <div class="row"><button id="reg-save">Lưu hồ sơ trên máy này</button><button class="primary" id="reg-launch" disabled>Mở trình duyệt &amp; điền giúp</button><button id="reg-del">Xóa hồ sơ đang dùng</button></div>
@@ -93,11 +93,13 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 
 <section role="tabpanel" id="p-vps" hidden>
 <h2>Kiểm tra hạn mức và tạo VPS</h2><p class="lead">Kiểm tra hạn mức là chỉ đọc và cho kết quả ước tính; hãy đối chiếu lại trong Console.</p>
-<div id="vps-lock" class="note" hidden>Hoàn thành các bước ở tab <a href="#reg" data-go="reg">3. Đăng ký</a> trước.</div>
+<div class="row"><button id="account">Kiểm tra Free / PAYG</button><output id="plan"></output>
+<button id="prepare">Chuẩn bị tài khoản đã có</button></div>
+<pre id="prepared"></pre><div id="vps-lock" class="note" hidden>Hoàn thành các bước ở tab <a href="#reg" data-go="reg">3. Đăng ký</a> trước.</div>
 <ol id="steps-vps" class="steps"></ol>
 <div class="row"><button id="allow" disabled>Kiểm tra hạn mức (chỉ đọc)</button></div>
 <p class="hint">Trước khi bấm Bắt đầu: điền <code>config.json</code> cục bộ (mode, subnet, image, khóa SSH) và đặt <code>confirmed_free_tier</code> hoặc <code>confirmed_payg_and_zero_cost</code> = true sau khi tự kiểm tra Console.</p>
-<div class="row"><button class="primary" id="start" disabled>Bắt đầu tạo VPS</button><button id="stop">Dừng thử lại</button><button id="refresh">Làm mới</button></div>
+<div class="row"><button class="primary" id="start" disabled>Bắt đầu tạo VPS</button><button id="stop">Tạm dừng</button><button id="reconcile">Đối soát OCI</button><pre id="review"></pre><button id="refresh">Làm mới</button></div>
 <pre id="status">Chưa kết nối: nhập token ở thanh trên.</pre>
 <small>Dừng không xóa VPS đã gửi yêu cầu. Trạng thái submitted không có nghĩa SSH đã sẵn sàng.</small>
 <div class="row next"><button data-go="reg">← Quay lại</button><button data-go="mon">Giám sát →</button></div>
@@ -107,7 +109,12 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 <h2>Giám sát</h2>
 <h3 style="border:0;padding:0">Nhật ký (50 dòng gần nhất)</h3><pre id="logs"></pre><small id="nologs">Chưa có nhật ký.</small>
 <h3>Thống kê dung lượng theo vùng / AD</h3><p class="hint">Lấy mẫu liên tục, chỉ đọc (<code>capacity.py watch</code>). Chỉ gồm các vùng tenancy đã đăng ký; không đo được mức dễ đăng ký của tài khoản chưa tồn tại.</p>
-<div class="row"><button id="cap">Xem thống kê 7 ngày</button></div><pre id="capout"></pre>
+<label>Cấu hình khảo sát <select id="capshape"><option value="2-12">2 OCPU / 12 GB</option><option value="4-24">4 OCPU / 24 GB</option></select></label><button id="cap">Cập nhật bảng vùng</button>
+<p id="fresh" role="status">Nhập token để xem số liệu.</p>
+<div style="overflow:auto"><table style="width:100%;text-align:left;border-spacing:10px">
+<thead><tr><th>Vùng</th><th>AD có chỗ và đủ quota</th><th>Trần theo CPU/RAM</th><th>VPS ước tính</th><th>AD tốt nhất</th><th>AD đã đo</th></tr></thead>
+<tbody id="regions"></tbody></table></div>
+<small>Trần hạn mức không phải số máy có sẵn hoặc miễn phí. Chưa trừ ổ đĩa hoặc tính phí. Dấu — là chưa đủ dữ liệu.</small><h3>Vùng tiềm năng cho VPS ARM · 7 ngày</h3><small>Tỷ lệ lượt đo có ít nhất một AD còn chỗ. Cần 12 lượt đo được, ít nhất 80% dữ liệu xác định và lần đo gần nhất trong 20 phút. Không phản ánh tỷ lệ duyệt tài khoản. Chỉ tạo VPS ở vùng gốc.</small><pre id="potential"></pre><pre id="capout"></pre>
 </section>
 </main>
 <script>
@@ -143,7 +150,61 @@ el('allow').onclick=async()=>{msg('');el('status').textContent='Đang kiểm tra
 for(const a of ['start','stop'])el(a).onclick=async()=>{if(a==='start'&&!confirm('Đã kiểm tra hạn mức, giá và chi phí trong Console, và xác nhận trong config.json?'))return;try{await call(a,'POST');msg(a==='start'?'Worker đã khởi chạy; theo dõi ở khung trạng thái và tab Giám sát.':'Đã yêu cầu dừng.',true);await refresh();await loadMode(true)}catch(e){msg(e.message)}};
 el('refresh').onclick=async()=>{await refresh();await loadMode(true)};
 el('card').onclick=async()=>{try{const j=await call('card?kind='+el('kind').value+'&pin='+(el('pin').checked?1:0));const tag={oracle:'[Oracle]',reported:'[chưa có trong tài liệu Oracle đã đọc]',practical:'[gợi ý]'};const v={ok:'PHÙ HỢP',conditional:'CÓ ĐIỀU KIỆN',avoid:'NÊN TRÁNH'}[j.verdict];el('cardout').textContent=[v,...j.reasons.map(r=>'• '+r.text+' '+tag[r.source]),'','Nhắc:',...j.reminders.map(r=>'• '+r.text+' '+tag[r.source]),'','Tạm giữ khi đăng ký: '+j.holds_usd.signup+' USD; khi nâng PAYG: '+j.holds_usd.payg_upgrade+' USD.','Số dư khả dụng gợi ý (không phải của Oracle): '+j.suggested_balance_vnd.signup.toLocaleString('vi-VN')+'đ / '+j.suggested_balance_vnd.payg_upgrade.toLocaleString('vi-VN')+'đ.'].join('\n')}catch(e){msg(e.message)}};
-el('cap').onclick=async()=>{try{const j=await call('capacity');const L=[];if(!j.groups.length)L.push('Chưa có mẫu. Chạy: python capacity.py watch (hoặc docker compose --profile monitor up -d capacity)');const f=g=>g.region+' / '+g.ad+(g.free_allowance_applies?' [vùng gốc]':'')+': '+Math.round(g.availability_ratio*100)+'% có chỗ, TB '+g.avg_available_count+' máy, '+g.samples+' mẫu'+(g.ranked?'':' (chưa đủ '+j.min_samples+' mẫu để xếp hạng)')+(g.best_hours_utc.length?', giờ tốt (UTC): '+g.best_hours_utc.join(','):'');if(j.best_for_free_allowance)L.push('Tốt nhất cho hạn mức miễn phí: '+f(j.best_for_free_allowance));if(j.best_overall)L.push('Tốt nhất tổng thể: '+f(j.best_overall));L.push('',...j.groups.map(f));if(j.errors.length)L.push('','Lỗi:',...j.errors.map(e=>'• '+e.what+' ×'+e.count));L.push('','Giới hạn:',...j.limitations.map(x=>'• '+x));el('capout').textContent=L.join('\n')}catch(e){msg(e.message)}};
+el('reconcile').onclick=async()=>{
+ try {el('review').textContent=JSON.stringify(await call('reconcile','POST'),null,2);await refresh();await loadMode(true)}
+ catch(e){msg(e.message)}
+};
+el('account').onclick=async()=>{
+  try{el('plan').textContent=(await call('account','POST')).stage}
+  catch(e){el('plan').textContent=e.message}
+};
+el('prepare').onclick=async()=>{
+  if(!confirm('Tự điền các mục REPLACE trong config.json và đặt lại xác nhận chi phí để bạn kiểm tra?'))return;
+  try{
+    const j=await call('prepare','POST');
+    await loadMode();
+    el('prepared').textContent='Đã chuẩn bị. Kiểm tra Console và config.json trước khi bật '+j.confirm_after_review+'\n'+JSON.stringify(j,null,2);
+  }catch(e){el('prepared').textContent=e.message}
+};
+let capRequest=0;
+el('cap').onclick=async()=>{
+  const request=++capRequest;
+  try{
+    const j=await call('capacity?shape='+encodeURIComponent(el('capshape').value));
+    if(request!==capRequest)return;
+    const L=[];
+    const ranked=j.regional_history.filter(x=>x.ranked);
+    el('potential').textContent=ranked.length?ranked.map((x,i)=>
+      (i+1)+'. '+x.region+(x.home?' (gốc)':'')+' · '+(100*x.ratio).toFixed(1)+'% · '+
+      x.positive+'/'+(x.measured+x.unknown)+' lượt · chưa rõ '+x.unknown+
+      ' · lần có chỗ gần nhất '+new Date(x.last_available).toLocaleString('vi-VN')).join('\n')
+      :'Chưa có vùng đủ dữ liệu và từng ghi nhận chỗ trống.';
+
+    el('regions').replaceChildren();
+    el('fresh').textContent=j.sampled_at?
+      (j.stale?'Dữ liệu cũ · ':'Lần đo · ')+new Date(j.sampled_at).toLocaleString('vi-VN')+
+      ' · A1 '+j.shape.join(' OCPU / ')+' GB RAM':'Chưa có dữ liệu';
+    for(const r of j.regions){
+      const tr=document.createElement('tr');
+      for(const value of [r.region+(r.home?' · Gốc':''),r.available_ads??'—',r.quota_slots??'—',r.slots??'—',r.best_ad??'—',r.measured+'/'+r.domains]){
+        const td=document.createElement('td');td.textContent=value;tr.append(td);
+      }
+      el('regions').append(tr);
+      for(const d of r.details)L.push([r.region,d.ad,d.status,'Chỗ: '+(d.hosts??'—'),
+        'OCPU: '+(d.ocpus??'—'),'GB RAM: '+(d.ram_gb??'—'),d.quota_error||''].join(' · '));
+    }
+    L.push('','Lịch sử 7 ngày');if(!j.groups.length)L.push('Chưa có mẫu. Chạy: python capacity.py watch (hoặc docker compose up -d capacity)');const f=g=>g.region+' / '+g.ad+(g.free_allowance_applies?' [vùng gốc]':'')+': '+Math.round(g.availability_ratio*100)+'% có chỗ, TB '+(g.avg_available_count??'—')+' máy, '+g.samples+' mẫu'+(g.ranked?'':' (chưa đủ '+j.min_samples+' mẫu để xếp hạng)')+(g.best_hours_utc.length?', giờ tốt (UTC): '+g.best_hours_utc.join(','):'');if(j.best_for_free_allowance)L.push('Tốt nhất cho hạn mức miễn phí: '+f(j.best_for_free_allowance));if(j.best_overall)L.push('Tốt nhất tổng thể: '+f(j.best_overall));L.push('',...j.groups.map(f));if(j.errors.length)L.push('','Lỗi:',...j.errors.map(e=>'• '+e.what+' ×'+e.count));L.push('','Giới hạn:',...j.limitations.map(x=>'• '+x));el('capout').textContent=L.join('\n')}catch(e){
+    if(request!==capRequest)return;
+    el('potential').textContent='';el('regions').replaceChildren();el('fresh').textContent='Không lấy được dữ liệu';
+    el('capout').textContent=e.message;
+  }
+};
+el('capshape').onchange=()=>{capRequest++;el('potential').textContent='';el('regions').replaceChildren();el('capout').textContent='';el('cap').click()};
+el('token').addEventListener('input',()=>{
+  capRequest++;el('potential').textContent='';el('regions').replaceChildren();el('capout').textContent='';
+  el('plan').textContent='';el('fresh').textContent='Nhấn Cập nhật bảng vùng';
+});
+setInterval(()=>{if(el('token').value&&!document.hidden)el('cap').click()},60000);
 const F=['first_name','last_name','email','phone','address1','address2','ward','city','state','postal_code','account_name','home_region'];
 const profile=()=>({...Object.fromEntries(F.map(k=>[k,el(k).value])),owner_confirmed:el('owner').checked});
 async function post(path,body){if(!el('token').value)throw Error('Nhập token ở thanh trên cùng trước.');const r=await fetch('/api/'+path,{method:'POST',headers:{Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===401?'Token không đúng.':(j.error||r.status));return j}

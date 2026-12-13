@@ -1,6 +1,34 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
 
+## Trợ lý đăng ký trên máy cá nhân
+
+Dùng Linux hoặc macOS có Python, OpenSSL và ssh-keygen. Chạy từ thư mục dự án trên máy có giao diện.
+
+```bash
+python -m pip install -r requirements.txt playwright python-dotenv
+python -m playwright install chromium
+python registration.py --init
+# Điền ~/.config/oci-auto-vps/.env.registration một lần
+python registration.py --auto
+```
+
+Chế độ này hiển thị tối đa ba vùng từ thống kê A1 cục bộ nếu có. Đối chiếu Home Region trước khi gửi vì không đổi được về sau. Trong 45 phút, chương trình theo dõi biểu mẫu và điền ô thông tin thông thường khi trang chuyển bước hoặc danh sách chọn tải xong. Thêm --notify để gửi tên giai đoạn qua SMTP hoặc Telegram đã cấu hình trong môi trường. Bạn thực hiện CAPTCHA, email, mật khẩu, xác minh thanh toán, điều khoản và gửi yêu cầu tại Oracle. Trạng thái trang chỉ là gợi ý. Không lưu cookie, mật khẩu hay thông tin thẻ. Nếu chờ duyệt, sau khi tài khoản hoạt động dùng `python registration.py --setup-vps` để tiếp tục mà không đăng ký lại.
+
+Khi đã kích hoạt, nhập SETUP tại lời nhắc sau khi đóng phiên. Nếu chưa có ~/.oci/config, tải đúng api_public.pem lên phần API Keys trong Console, dán đoạn cấu hình [DEFAULT] vào terminal và kết thúc bằng dòng trống. Khóa API và SSH do công cụ tạo nằm tại ~/.config/oci-auto-vps/keys, không có mật khẩu, quyền 0600. Công cụ kiểm tra fingerprint và không ghi đè profile hoặc khóa cũ. Nếu đã có profile, dùng profile trong config.json hoặc DEFAULT. Khi chưa có config.json, công cụ tạo bản Free Tier có khóa SSH riêng. Với PAYG hãy chuẩn bị config.json và khóa SSH trước theo hướng dẫn dưới đây.
+
+Kiểm tra cấu hình và chi phí, nhập APPLY để bắt đầu chờ. Nhấn Enter để dừng trước khi tạo. Với tác vụ đã có, chạy `python worker.py --apply` để tiếp tục hoặc `python worker.py --reconcile` nếu kết quả chưa rõ.
+
+## Đã có tài khoản OCI
+
+Dùng profile API Key trong ~/.oci/config và khóa SSH công khai. Sao chép config.example.json thành config.json nếu chưa có, điền mode, profile và ssh_public_key_file. Chạy `python worker.py --prepare-existing` hoặc chọn **Chuẩn bị tài khoản đã có**. Cần quyền đọc OSP, Identity, mạng, image và tài nguyên. Công cụ kiểm tra gói và vùng gốc, ghi nhận các bước tài khoản đã xác minh, kiểm tra hạn mức và đặt lại xác nhận chi phí. Chưa có lệnh tạo VPS ở bước này.
+
+Các trường REPLACE dùng compartment gốc, subnet công khai duy nhất và Ubuntu 24.04 ARM mới nhất tương thích. Nếu có nhiều subnet hãy điền subnet_id. AD tự động lấy theo subnet, với subnet cấp vùng sẽ dùng các AD trong vùng gốc. Muốn cố định một AD, điền availability_domain và để fallback_ads trống. Kiểm tra lại cấu hình, đường ra Internet, giá và hạn mức trên Console rồi bật cờ xác nhận được hiển thị. Dùng `python worker.py --apply` để bắt đầu. Nếu đã có state.json, tiếp tục hoặc đối soát tác vụ cũ.
+
+## Vùng tiềm năng
+
+Để khảo sát độc lập, chạy `python capacity.py watch` với profile OCI và config.json, hoặc dùng dịch vụ capacity trong Compose. Xem mục 5 trên dashboard. Quét mọi vùng READY mà tài khoản đã đăng ký dịch vụ. Một lượt dương tính khi có ít nhất một AD báo còn chỗ cho cấu hình đang xem. Xếp theo số lượt dương tính chia tổng số lượt ghi nhận trong 7 ngày, kể cả lượt chưa rõ. Chỉ đề xuất vùng có ít nhất 12 lượt xác định, độ phủ từ 80%, đã có lần còn chỗ và lần đo gần nhất trong 20 phút. Đây là các ngưỡng lọc của X-Agents. Dữ liệu không đo khả năng duyệt tài khoản, không bao gồm vùng chưa đăng ký dịch vụ và không thay đổi vùng tạo máy.
+
 ## Hai chế độ / Two modes
 
 Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free_tier|payg`; đặt cùng giá trị vào `"mode"` trong config.json. Tiến trình lưu ở `progress.json` (đã nằm trong .gitignore). Worker và nút Bắt đầu chỉ chạy khi mọi bước trước "tạo VPS" đã xong.
@@ -26,17 +54,22 @@ Dashboard (mục 2) có "Kiểm tra loại thẻ" (`GET /api/card?kind=credit|de
 - **Gợi ý thực tế, không phải của Oracle:** số dư khả dụng tối thiểu ≈ 100.000đ (đăng ký) và ≈ 3.000.000đ (nâng PAYG); bật thanh toán quốc tế; kiểm tra hạn mức giao dịch; dùng thẻ vật lý chính chủ, ưu tiên thẻ tín dụng.
 - Không có bảng xếp hạng ngân hàng: không tìm thấy nguồn công khai đáng tin cậy về tỷ lệ từ chối theo ngân hàng, nên công cụ không đưa ra. Dự án cũng không thu thập thống kê về ngân hàng/loại thẻ, dữ liệu chỉ ở máy bạn. Trang Oracle FAQ không đọc được (HTTP 403) và Việt Nam không được nhắc trong các trang đã đọc; kiểm tra lại trên trang đăng ký chính thức.
 
+## Xác minh tài khoản và phục hồi
+Chạy `python worker.py --account-status` hoặc bấm Kiểm tra Free / PAYG khi Free Tier đã kích hoạt, trước khi nâng cấp. Tác vụ cần quyền đọc OSP Subscription và Home Region. PAYG yêu cầu trạng thái UPGRADED cùng lịch sử chuyển đổi của Oracle hoặc bản ghi Free cục bộ đúng tenancy. Chọn đúng mode và hoàn tất checklist. Cả hai chế độ vẫn giới hạn tạo máy ở 2 OCPU / 12 GB. Dùng `--preflight` để kiểm tra trước và `--reconcile` để đối chiếu trạng thái chưa rõ theo tag. Đối chiếu state.json cũ với Console trước khi chuyển phiên bản, tránh xóa và gửi lại.
+
 ## Thống kê dung lượng liên tục / Continuous capacity statistics
 
 `capacity.py` lấy mẫu liên tục, chỉ đọc, bằng compute capacity report của OCI (ảnh chụp dung lượng máy chủ, không tạo tài nguyên tính phí) cho đúng shape A1 trong config.json, ở mọi vùng tenancy đã đăng ký và mọi availability domain. Mẫu ghi vào `capacity.jsonl` (giữ 30 ngày), thống kê theo cửa sổ 7 ngày: tỷ lệ có chỗ, số máy trung bình còn dư, lần cuối có chỗ, giờ UTC tốt nhất; chỉ xếp hạng khi đủ 12 mẫu.
 
 ```sh
 python capacity.py once --config config.json      # một lượt + in thống kê
-python capacity.py watch --interval 900           # liên tục (tối thiểu 300 giây; chỉ một tiến trình mỗi thư mục)
+python capacity.py watch --interval 300           # liên tục (tối thiểu 300 giây; chỉ một tiến trình mỗi thư mục)
 python capacity.py stats                          # chỉ xem thống kê
-docker compose --profile monitor up -d capacity   # chạy liên tục trong Docker (tùy chọn, không tự bật)
+docker compose up --build -d dashboard capacity   # tự khởi động lại trừ khi chủ động dừng
 ```
-Dashboard mục 5 hiển thị kết quả. Giới hạn (cũng hiện trong kết quả):
+Trên máy OCI được phân quyền riêng cho việc đo, dùng `{"capacity_auth":"instance_principal","ocpus":2,"memory_gb":12}` làm cấu hình riêng cho capacity.py. Chế độ này dùng danh tính máy thay cho khóa cá nhân, không áp dụng cho worker.py. Quyền cần thiết gồm đọc danh sách vùng, miền khả dụng, hạn mức còn lại và tạo báo cáo dung lượng. Mọi tiến trình có thể dùng danh tính máy sẽ có cùng quyền.
+
+Docker Compose bật quét mặc định sau khi cấu hình. Dùng `docker compose stop capacity` để dừng. Chu kỳ nghỉ 300–330 giây sau mỗi lượt, tăng dần khi lỗi toàn bộ. Bảng vùng tự đọc kết quả mỗi phút khi trang mở và có token. Cần quyền đọc Limits (GetResourceAvailability) cho compartment đã chọn, hoặc tenancy khi chưa đặt compartment. Mỗi AD lấy min(số máy còn chỗ, OCPU còn lại / OCPU yêu cầu, RAM còn lại / RAM yêu cầu), làm tròn xuống. Cộng theo vùng. Ưu tiên vùng có AD báo AVAILABLE và đủ hạn mức, xếp số máy ước tính đã biết trước, sau đó xét trần CPU/RAM còn lại. Khi Oracle không trả available_count, số máy thực tế để trống, không lấy trần hạn mức thay thế. Không xếp hạng lượt thiếu dữ liệu hoặc quá 20 phút. Đây là ước tính theo hạn mức dịch vụ, chưa xét ổ đĩa, mạng, giá hay khả năng cấp máy thực tế. Không tự đăng ký vùng, không tự tạo VPS. Dùng thư mục dữ liệu riêng cho mỗi tenancy. Giới hạn (cũng hiện trong kết quả):
 
 - Chỉ đo được vùng tenancy đã đăng ký. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ ở vùng gốc, nên `best_for_free_allowance` chỉ xét vùng gốc; vùng khác chỉ hữu ích nếu bạn chấp nhận trả phí (PAYG).
 - Không đo được "vùng nào dễ đăng ký" cho tài khoản chưa tồn tại: không có API công khai, và công cụ không tạo tài khoản hay thử đăng ký để dò.
@@ -45,9 +78,9 @@ Dashboard mục 5 hiển thị kết quả. Giới hạn (cũng hiện trong k�
 
 ## Đăng nhập một chạm và điền form giúp / One-click login and autofill
 
-- **Đường dẫn đăng nhập:** khi không đặt `DASHBOARD_TOKEN`, `dashboard.py` tạo token ngẫu nhiên và in ra `http://127.0.0.1:8080/#token=...`. Token nằm trong phần `#` nên không bao giờ gửi tới server; trang tự nhận rồi xóa khỏi thanh địa chỉ (chỉ giữ trong tab hiện tại). Không cần dán token.
+- **Đường dẫn đăng nhập:** khi không đặt `DASHBOARD_TOKEN`, `dashboard.py` tạo token ngẫu nhiên và in ra `http://127.0.0.1:8080/#token=...`. Token nằm trong phần `#` nên không nằm trong URL gửi tới máy chủ. Dashboard dùng token trong tiêu đề Authorization khi gọi API; trang tự nhận rồi xóa khỏi thanh địa chỉ (chỉ giữ trong tab hiện tại). Không cần dán token.
 - **Tab "Thông tin":** nhập hồ sơ một lần, bấm "Lưu hồ sơ" rồi "Mở trình duyệt & điền giúp"; Chromium mở trang đăng ký chính thức của Oracle và `registration.py --auto-fill` điền các ô văn bản thông thường. Chính chủ tự nhập mật khẩu, thẻ, OTP, CAPTCHA, chấp thuận điều khoản và bấm gửi. Trợ lý không bấm gửi, không động vào ô thanh toán, và dừng nếu rời trang Oracle. Chỉ dùng được khi dashboard chạy trên máy có màn hình (không Docker); cần `pip install playwright python-dotenv && python -m playwright install chromium`. Chưa thử trên trang đăng ký Oracle thật.
-- **Lưu trữ và xóa:** hồ sơ đang dùng (`.env.registration`) và lịch sử (`registration-history.json`, tối đa 10 lần lưu gần nhất, nội dung giống hệt nhau chỉ giữ một mục) nằm trong `~/.config/oci-auto-vps/` với quyền 0600 (thư mục 0700), chỉ trên máy bạn. Mỗi mục lịch sử có nút "Điền lại" và "Xóa"; có nút "Xóa toàn bộ lịch sử" và "Xóa hồ sơ đang dùng". Xác nhận "tôi là chủ tài khoản" không được lưu và phải tick lại mỗi lần. Hồ sơ chứa thông tin cá nhân thật: dùng máy riêng của bạn, không đồng bộ thư mục đó lên đám mây.
+- **Lưu trữ và xóa:** hồ sơ đang dùng (`.env.registration`) và lịch sử (`registration-history.json`, tối đa 10 lần lưu gần nhất, nội dung giống hệt nhau chỉ giữ một mục) nằm trong `~/.config/oci-auto-vps/` với quyền 0600 (thư mục 0700), chỉ trên máy bạn. Mỗi mục lịch sử có nút "Điền lại" và "Xóa"; có nút "Xóa toàn bộ lịch sử" và "Xóa hồ sơ đang dùng". Lịch sử không giữ xác nhận chủ tài khoản. Hồ sơ đang dùng lưu xác nhận để chạy trợ lý. Khi điền lại từ lịch sử, cần xác nhận trước khi lưu. Hồ sơ chứa thông tin cá nhân thật: dùng máy riêng của bạn, không đồng bộ thư mục đó lên đám mây.
 
 ## Docker (Linux)
 Create data and oci directories, copy config.example.json to data/config.json, copy .env.example to .env and set a strong unique DASHBOARD_TOKEN (openssl rand -hex 32). Place the authorized OCI config and API key in oci/; set key_file in that config to /home/app/.oci/your-key.pem and place the SSH public key in data/ with ssh_public_key_file set to /data/your-key.pub. Grant UID 10001 only the access it needs; never publish those files.
@@ -88,4 +121,16 @@ python registration.py --check
 python registration.py
 ```
 
-The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a dedicated Chromium profile and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. The profile is outside the repository and must remain private. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.
+The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a fresh non-persistent Chromium context and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. Closing the assistant discards browser cookies and storage. Existing profiles and private configuration files remain untouched. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.
+
+Trình quét thu thập riêng hai cấu hình A1 2/12 và 4/24. Dashboard chọn từng cấu hình. Chỗ trống không chứng minh cấu hình 4/24 được miễn phí. Dashboard đọc dữ liệu từ thư mục dữ liệu cấu hình trên máy dashboard, cần chia sẻ thư mục này để xem dữ liệu từ máy quét khác.
+
+## Waiting for A1 capacity
+
+After the checklist and the read-only preflight, start the worker with `python worker.py --apply` or the dashboard. The example uses fast_wait=true, retry_seconds=120 and max_attempts=680. A fresh job tries immediately via the Python SDK without waiting for the dashboard sampler. Use an OCI API signing key in the local profile (~/.oci/config), never browser cookies or keys in Git. Keep the worker host awake. After an explicit out-of-host-capacity response it waits 120–130 seconds plus API time. HTTP 429 backs off exponentially and honors longer numeric Retry-After values. No parallel launches. Existing configs without fast_wait retain exponential backoff and the five-minute minimum.
+
+For a regional subnet, optionally set `"fallback_ads": ["exact-second-AD-name"]` using discovery.py output. Only list other home-region ADs. All must pass preflight. Capacity rejection rotates to the next AD at the scheduled retry. Throttling stays on the same AD. One stable job tag links distinct per-AD retry tokens. Keep this list unchanged for recovery. An ambiguous response blocks further launches. The saved state includes the next attempt time and a sanitized reason. A restart honors that time; the worker does not start automatically after a container restart. The maximum attempt count remains configurable (up to 100 normally or 720 in fast mode, subject to the 24-hour checks).
+
+The dashboard's **Tạm dừng** stops the process, not an OCI request already sent. Resume with **Bắt đầu** after the process exits. If interrupted during submission, the state is `uncertain`: use **Đối soát OCI** or `python worker.py --reconcile`. Only a single instance with the job's exact tag is adopted; an absent or ambiguous match requires manual OCI Console investigation. Do not delete state or create a fresh job until the earlier submission is resolved.
+
+Checks and retry tokens expire after 24 hours. The worker pauses when checks expire, and an expired token cannot safely be renewed automatically. Pause the worker and rerun the allowance check from the dashboard (or `python allowance.py --write-config`) to refresh a completed checklist before restarting. If the token itself has expired, inspect the earlier request and instance history in OCI before starting any new job. No automatic token rotation, or guarantee of eventual capacity is provided. The lock covers one host and data directory only; do not run independent copies against the same tenancy. The capacity dashboard is informational and does not reserve capacity or trigger launches. Confirm pricing and all resources in OCI; the allowance scan is an estimate and cannot prove zero cost.

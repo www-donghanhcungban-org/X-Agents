@@ -85,6 +85,11 @@ class ProbeTests(unittest.TestCase):
         capacity.cycle(d, C, sdk=sdk, now=NOW)
         rows = capacity.load(p)
         self.assertEqual(len(rows), 1); self.assertEqual(rows[0]['ts'], NOW.isoformat())
+        other = capacity.load(pathlib.Path(d) / 'capacity-4-24.jsonl')
+        self.assertEqual((other[0]['ocpus'], other[0]['memory_gb']), (4, 24))
+        self.assertNotEqual(rows[0]['scope'], other[0]['scope'])
+        self.assertEqual(capacity.load_stats(d, shape='4-24', now=NOW)['shape'], [4, 24])
+        with self.assertRaises(ValueError): capacity.load_stats(d, shape='../secret')
 
 class WatchTests(unittest.TestCase):
     def test_interval_floor_and_single_instance(self):
@@ -103,5 +108,77 @@ class WatchTests(unittest.TestCase):
         with open(pathlib.Path(d) / 'capacity.lock', 'a') as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             with self.assertRaises(SystemExit): capacity.watch('c.json', d, 300, max_cycles=1)
+
+class RegionTests(unittest.TestCase):
+    def test_regional_history_counts_rounds_and_rejects_poor_coverage(self):
+        rows = []
+        for i in range(15):
+            for ad in ("A", "B"):
+                rows.append(S("east", ad, "AVAILABLE" if i < 6 else capacity.FULL, i))
+            rows.append(S("west", "C", "ERROR" if i < 4 else "AVAILABLE", i))
+            rows.append(S("old", "C", "AVAILABLE", i+1))
+        history = capacity.stats(rows, now=NOW)["regional_history"]
+        self.assertEqual([x["region"] for x in history if x["ranked"]], ["east"])
+        self.assertEqual(history[0]["positive"], 6)
+        self.assertEqual(history[0]["ratio"], 0.4)
+        self.assertEqual(next(x for x in history if x["region"]=="west")["unknown"], 4)
+
+    def test_current_ranking(self):
+        def row(region, ad, count, cpu, ram):
+            return S(region, ad, 'AVAILABLE', 0, count, ocpu_left=cpu, ram_left=ram, **C)
+        rows = [row('a','one',10,4,120), row('a','two',10,20,12),
+                row('b','one',2,40,240), S('c','one','ERROR',0),
+                row('c','two',55,100,600), S('d','old','AVAILABLE',1)]
+        st = capacity.stats(rows, now=NOW)
+        self.assertEqual([(r['region'],r['slots']) for r in st['regions']],
+                         [('a',3),('b',2),('c',None)])
+        self.assertEqual(st['regions'][0]['best_ad'], 'one')
+        old = capacity.stats(rows, now=NOW+dt.timedelta(minutes=21))
+        self.assertTrue(old['stale'])
+        self.assertTrue(all(r['slots'] is None for r in old['regions']))
+
+    def test_available_without_physical_count(self):
+        rows = [S('a','ad', 'AVAILABLE', 0, None, ocpu_left=246, ram_left=1642, **C),
+                S('b','ad', 'OUT_OF_HOST_CAPACITY', 0, ocpu_left=500, ram_left=4000, **C)]
+        report = capacity.stats(rows, now=NOW)
+        first = report['regions'][0]
+        self.assertEqual(first['region'], 'a')
+        self.assertEqual(first['quota_slots'], 123)
+        self.assertEqual(first['available_ads'], 1)
+        self.assertIsNone(first['slots'])
+        self.assertIsNone(report['groups'][0]['avg_available_count'])
+
+    def test_instance_auth_has_no_profile_dependency(self):
+        from unittest.mock import Mock
+        sdk = fake_sdk(ProbeTests.regions[:1], ProbeTests.ads, {('r-home','AD-1'):'AVAILABLE'})
+        sdk.auth = Mock()
+        signer = sdk.auth.signers.InstancePrincipalsSecurityTokenSigner.return_value
+        signer.tenancy_id, signer.region = 'tenant', 'r-home'
+        sdk.config.from_file = Mock(side_effect=AssertionError())
+        identity = sdk.identity.IdentityClient
+        sdk.identity.IdentityClient = Mock(side_effect=lambda cfg, signer: identity(cfg))
+        sdk.limits = Mock()
+        sdk.limits.LimitsClient.return_value.get_resource_availability.return_value.data.available = 24
+        data = capacity.probe('DEFAULT', dict(C, capacity_auth='instance_principal'), sdk=sdk)
+        self.assertEqual(data[0]['ocpu_left'], 24)
+        self.assertIs(sdk.limits.LimitsClient.call_args.kwargs['signer'], signer)
+        sdk.config.from_file.assert_not_called()
+
+    def test_limits_and_scope(self):
+        from unittest.mock import Mock
+        sdk = fake_sdk(ProbeTests.regions[:1], ProbeTests.ads, {('r-home','AD-1'):'AVAILABLE'})
+        sdk.limits = Mock()
+        get = sdk.limits.LimitsClient.return_value.get_resource_availability
+        get.return_value.data.available = 12
+        rows = capacity.probe('DEFAULT', dict(C, compartment_id='target'), sdk=sdk, now=NOW)
+        self.assertEqual([x.kwargs['limit_name'] for x in get.call_args_list],
+                         ['standard-a1-core-count','standard-a1-memory-count'])
+        self.assertEqual(get.call_args.kwargs['compartment_id'],'target')
+        st = capacity.stats([S('old','x','AVAILABLE')] + rows, now=NOW)
+        self.assertEqual(len(st['groups']),1)
+        self.assertEqual(st['regions'][0]['slots'],1)
+        get.side_effect = PermissionError()
+        rows = capacity.probe('DEFAULT', C, sdk=sdk, now=NOW)
+        self.assertIsNone(capacity.stats(rows, now=NOW)['regions'][0]['slots'])
 
 if __name__ == '__main__': unittest.main()
