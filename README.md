@@ -1,6 +1,24 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
 
+## Trợ lý đăng ký trên máy cá nhân
+
+Dùng Linux hoặc macOS có Python, OpenSSL và ssh-keygen. Chạy từ thư mục dự án trên máy có giao diện.
+
+```bash
+python -m pip install -r requirements.txt playwright python-dotenv
+python -m playwright install chromium
+python registration.py --init
+# Điền ~/.config/oci-auto-vps/.env.registration một lần
+python registration.py --auto
+```
+
+Chế độ này hiển thị tối đa ba vùng từ thống kê A1 cục bộ nếu có. Đối chiếu Home Region trước khi gửi vì không đổi được về sau. Trong 45 phút, chương trình theo dõi biểu mẫu và điền ô thông tin thông thường khi trang chuyển bước hoặc danh sách chọn tải xong. Thêm --notify để gửi tên giai đoạn qua SMTP hoặc Telegram đã cấu hình trong môi trường. Bạn thực hiện CAPTCHA, email, mật khẩu, xác minh thanh toán, điều khoản và gửi yêu cầu tại Oracle. Trạng thái trang chỉ là gợi ý. Không lưu cookie, mật khẩu hay thông tin thẻ. Nếu chờ duyệt, sau khi tài khoản hoạt động dùng `python registration.py --setup-vps` để tiếp tục mà không đăng ký lại.
+
+Khi đã kích hoạt, nhập SETUP tại lời nhắc sau khi đóng phiên. Nếu chưa có ~/.oci/config, tải đúng api_public.pem lên phần API Keys trong Console, dán đoạn cấu hình [DEFAULT] vào terminal và kết thúc bằng dòng trống. Khóa API và SSH do công cụ tạo nằm tại ~/.config/oci-auto-vps/keys, không có mật khẩu, quyền 0600. Công cụ kiểm tra fingerprint và không ghi đè profile hoặc khóa cũ. Nếu đã có profile, dùng profile trong config.json hoặc DEFAULT. Khi chưa có config.json, công cụ tạo bản Free Tier có khóa SSH riêng. Với PAYG hãy chuẩn bị config.json và khóa SSH trước theo hướng dẫn dưới đây.
+
+Kiểm tra cấu hình và chi phí, nhập APPLY để bắt đầu chờ. Nhấn Enter để dừng trước khi tạo. Với tác vụ đã có, chạy `python worker.py --apply` để tiếp tục hoặc `python worker.py --reconcile` nếu kết quả chưa rõ.
+
 ## Đã có tài khoản OCI
 
 Dùng profile API Key trong ~/.oci/config và khóa SSH công khai. Sao chép config.example.json thành config.json nếu chưa có, điền mode, profile và ssh_public_key_file. Chạy `python worker.py --prepare-existing` hoặc chọn **Chuẩn bị tài khoản đã có**. Cần quyền đọc OSP, Identity, mạng, image và tài nguyên. Công cụ kiểm tra gói và vùng gốc, ghi nhận các bước tài khoản đã xác minh, kiểm tra hạn mức và đặt lại xác nhận chi phí. Chưa có lệnh tạo VPS ở bước này.
