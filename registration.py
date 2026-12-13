@@ -177,6 +177,11 @@ def fill_page(page, c):
         if not trusted(page.url):
             return filled, review + ['Origin changed; stopped']
         loc = page.get_by_label(label, exact=True)
+        if loc.count() == 0:
+            # A wrapping label can include the text of every nested option.
+            loc = page.get_by_role("combobox", name=label, exact=True)
+            if loc.count() == 0:
+                loc = page.locator("xpath=//label[normalize-space(text())='" + label + "']/select")
         if loc.count() != 1 or not loc.is_visible() or not loc.is_enabled():
             continue
         if loc.evaluate('(e) => e.tagName === \"SELECT\"') is not True:
