@@ -10,10 +10,16 @@ import pathlib
 import re
 import stat
 import unittest
+import json
+import time
+import datetime
+import hashlib
+import fcntl
 from urllib.parse import urlsplit
 
 PRIVATE = pathlib.Path.home() / '.config' / 'oci-auto-vps'
 SIGNUP = 'https://signup.oraclecloud.com/'
+STATE = PRIVATE / 'registration-state.json'
 HOSTS = {'signup.oraclecloud.com', 'signup.cloud.oracle.com'}
 TEMPLATE = '''# Single eligible account, owner-authorized. Never include PAN/CVV/OTP/password.
 OCI_REG_FIRST_NAME=
@@ -46,15 +52,19 @@ FIELDS = {
 }
 
 def trusted(url):
-    p = urlsplit(url)
-    return p.scheme == 'https' and p.hostname in HOSTS and p.port in (None, 443) and not p.username and not p.password
+    try:
+        p = urlsplit(url)
+        port = p.port
+    except ValueError:
+        return False
+    return p.scheme == 'https' and p.hostname in HOSTS and port in (None, 443) and not p.username and not p.password
 
 
 def normalize_phone(value):
     p = re.sub(r'[\s().-]', '', value)
     if p.startswith('0'):
         p = '+84' + p[1:]
-    if not re.fullmatch(r'\+84[1-9][0-9]{8,9}', p):
+    if not re.fullmatch(r'\+84[1-9][0-9]{8}', p):
         raise ValueError('Check Vietnamese phone format')
     return p
 
@@ -93,6 +103,44 @@ def prepare(env):
     if not re.fullmatch(r'[0-9]{5}', c['POSTAL_CODE']):
         raise ValueError('Supply verified 5-digit Vietnam postal code')
     return c
+
+
+# Signals are advisory, not proof of account activation or PAYG approval.
+def classify(text):
+    t = " ".join(text.casefold().split())
+    patterns = (
+        ('rejected', ('unable to complete your sign up', 'unable to complete your signup',
+                      'your registration has been declined', 'error processing transaction',
+                      'payment verification failed', 'card was declined', 'account creation failed')),
+        ('pending_review', ('your request is being reviewed', 'account is being provisioned',
+                            'your account is being created', 'registration is pending')),
+        ('possible_success', ('your cloud account has been created', 'your account is ready')),
+        ('payment_review', ('add payment verification method', 'card number', 'security code')),
+        ('verification', ('i am human', 'captcha', 'verify my email', 'verify your email',
+                          'one-time password', 'verification code', '3d secure')),
+    )
+    for stage, signals in patterns:
+        if any(signal in t for signal in signals):
+            return stage
+    return 'form_or_unknown'
+
+
+def record(stage):
+    PRIVATE.mkdir(parents=True, mode=0o700, exist_ok=True)
+    tmp = STATE.with_suffix('.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump({'observed_stage': stage,
+                   'observed_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                   'payg_verified': False}, f)
+    os.replace(tmp, STATE)
+
+
+def observe(page):
+    if not trusted(page.url):
+        return 'outside_signup'
+    # Do not inspect payment frames, capture screenshots, or persist page text.
+    return classify(page.locator('body').inner_text(timeout=2500)[:30000])
 
 
 def fill_page(page, c):
@@ -153,9 +201,14 @@ def main():
     p.add_argument('--init', action='store_true')
     p.add_argument('--check', action='store_true')
     p.add_argument('--self-test', action='store_true')
+    p.add_argument('--auto-fill', action='store_true', help='Fill ordinary empty fields once per observed form, for at most 15 minutes')
+    p.add_argument('--status', action='store_true', help='Read last observed signup stage, without personal data')
     args = p.parse_args()
     if args.self_test:
         unittest.main(argv=['registration'], exit=True)
+    if args.status:
+        print(STATE.read_text() if STATE.exists() else '{"observed_stage":"not_started"}')
+        return
     path = pathlib.Path(args.env)
     if args.init:
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -176,20 +229,58 @@ def main():
     PRIVATE.mkdir(parents=True, mode=0o700, exist_ok=True)
     profile.mkdir(mode=0o700, exist_ok=True)
     if os.name == 'posix': profile.chmod(0o700)
-    with sync_playwright() as p:
+    lock_path = PRIVATE / 'registration.lock'
+    lock = os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), 'a+')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise SystemExit('Another registration assistant is running')
+    with lock, sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(str(profile), headless=False)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             if page.url == 'about:blank': page.goto(SIGNUP, wait_until='domcontentloaded')
             print('Review country and home region in the official form: ' + c['HOME_REGION'])
             print('Enter = fill visible empty ordinary fields; q = close. Complete all submissions and verification yourself.')
+            deadline = time.monotonic() + 900
+            seen = set()
+            last_stage = None
             while True:
-                if input('After navigating to the next step, press Enter (or q): ').strip().lower() == 'q': break
+                if args.auto_fill:
+                    if time.monotonic() >= deadline:
+                        print('Automatic fill session ended; press Enter for manual fill or q to close.')
+                        args.auto_fill = False
+                    else:
+                        time.sleep(2)
+                if not args.auto_fill:
+                    if input('After navigating to the next step, press Enter (or q): ').strip().lower() == 'q': break
                 pages = [x for x in ctx.pages if trusted(x.url)]
                 if len(pages) != 1:
-                    print('Open exactly one official signup tab before filling.'); continue
+                    if not args.auto_fill: print('Open exactly one official signup tab before filling.')
+                    continue
                 try:
-                    filled, review = fill_page(pages[0], c)
+                    page = pages[0]
+                    stage = observe(page)
+                    if stage != last_stage:
+                        record(stage)
+                        print('Observed stage (advisory):', stage, flush=True)
+                        last_stage = stage
+                    if stage in ('rejected', 'pending_review', 'possible_success'):
+                        print('No further automatic actions. Review Oracle account status or contact support.')
+                        break
+                    if stage == 'payment_review':
+                        if not args.auto_fill: print('Complete payment only in the official interface.')
+                        continue
+                    if args.auto_fill:
+                        # Only attempt a particular set of visible labels once.
+                        # Do not persist URLs, page content, or entered values.
+                        labels = page.locator('input:visible,select:visible').evaluate_all(
+                            '(els) => els.map(e => [e.id,e.name,e.type]).slice(0,100)')
+                        marker = hashlib.sha256(json.dumps([urlsplit(page.url).path,labels]).encode()).hexdigest()
+                        if marker in seen: continue
+                        seen.add(marker)
+                    filled, review = fill_page(page, c)
                     print('Filled field names:', ', '.join(filled) or 'none')
                     print('Review:', '; '.join(review) or 'Check form visually; finish verification manually')
                 except Exception:
@@ -208,6 +299,11 @@ class LocalTests(unittest.TestCase):
         with self.assertRaises(ValueError): normalize_phone('123')
     def test_owner_gate(self):
         with self.assertRaises(ValueError): prepare({})
+    def test_classification(self):
+        self.assertEqual(classify('Payment verification failed'), 'rejected')
+        self.assertEqual(classify('Your request is being reviewed'), 'pending_review')
+        self.assertEqual(classify('Add payment verification method'), 'payment_review')
+        self.assertEqual(classify('Welcome'), 'form_or_unknown')
     def test_postal(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
