@@ -6,6 +6,9 @@ def inspect(profile, compartment, instance_id):
     cfg=oci.config.from_file(profile_name=profile)
     compute=oci.core.ComputeClient(cfg)
     network=oci.core.VirtualNetworkClient(cfg)
+    return inspect_with_clients(oci, compute, network, compartment, instance_id)
+
+def inspect_with_clients(oci, compute, network, compartment, instance_id):
     i=compute.get_instance(instance_id).data
     if i.compartment_id!=compartment: raise ValueError("Instance compartment mismatch")
     out={"instance_id":i.id,"status":i.lifecycle_state,"shape":i.shape,"public_ips":[]}
@@ -17,13 +20,13 @@ def inspect(profile, compartment, instance_id):
                 if v.public_ip: out["public_ips"].append(v.public_ip)
     return out
 
-def wait(profile, compartment, instance_id, timeout=600):
+def wait(profile, compartment, instance_id, timeout=600, inspector=None):
     deadline=time.monotonic()+timeout
     while True:
-        status=inspect(profile,compartment,instance_id)
+        status=(inspector or inspect)(profile,compartment,instance_id)
         if status["status"] in ("TERMINATED","TERMINATING","STOPPED") or (status["status"]=="RUNNING" and status["public_ips"]) or time.monotonic()>=deadline:
             return status
-        time.sleep(15)
+        time.sleep(min(15, max(0, deadline-time.monotonic())))
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(); p.add_argument("--config",default="config.json"); p.add_argument("--state",default="state.json")

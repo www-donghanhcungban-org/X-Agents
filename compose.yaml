@@ -12,8 +12,7 @@ services:
       - no-new-privileges:true
   capacity:
     build: .
-    profiles: ['monitor']  # opt-in: docker compose --profile monitor up -d capacity
-    command: ['python', '-u', 'capacity.py', 'watch', '--config', '/data/config.json', '--data', '/data', '--interval', '900']
+    command: ['python', '-u', 'capacity.py', 'watch', '--config', '/data/config.json', '--data', '/data', '--interval', '300']
     volumes:
       - ./data:/data
       - ./oci:/home/app/.oci:ro

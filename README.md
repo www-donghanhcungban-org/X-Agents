@@ -26,17 +26,20 @@ Dashboard (mục 2) có "Kiểm tra loại thẻ" (`GET /api/card?kind=credit|de
 - **Gợi ý thực tế, không phải của Oracle:** số dư khả dụng tối thiểu ≈ 100.000đ (đăng ký) và ≈ 3.000.000đ (nâng PAYG); bật thanh toán quốc tế; kiểm tra hạn mức giao dịch; dùng thẻ vật lý chính chủ, ưu tiên thẻ tín dụng.
 - Không có bảng xếp hạng ngân hàng: không tìm thấy nguồn công khai đáng tin cậy về tỷ lệ từ chối theo ngân hàng, nên công cụ không đưa ra. Dự án cũng không thu thập thống kê về ngân hàng/loại thẻ, dữ liệu chỉ ở máy bạn. Trang Oracle FAQ không đọc được (HTTP 403) và Việt Nam không được nhắc trong các trang đã đọc; kiểm tra lại trên trang đăng ký chính thức.
 
+## Xác minh tài khoản và phục hồi
+Chạy `python worker.py --account-status` hoặc bấm Kiểm tra Free / PAYG khi Free Tier đã kích hoạt, trước khi nâng cấp. Tác vụ cần quyền đọc OSP Subscription và Home Region. PAYG yêu cầu trạng thái UPGRADED cùng lịch sử chuyển đổi của Oracle hoặc bản ghi Free cục bộ đúng tenancy. Chọn đúng mode và hoàn tất checklist. Cả hai chế độ vẫn giới hạn tạo máy ở 2 OCPU / 12 GB. Dùng `--preflight` để kiểm tra trước và `--reconcile` để đối chiếu trạng thái chưa rõ theo tag. Đối chiếu state.json cũ với Console trước khi chuyển phiên bản, tránh xóa và gửi lại.
+
 ## Thống kê dung lượng liên tục / Continuous capacity statistics
 
 `capacity.py` lấy mẫu liên tục, chỉ đọc, bằng compute capacity report của OCI (ảnh chụp dung lượng máy chủ, không tạo tài nguyên tính phí) cho đúng shape A1 trong config.json, ở mọi vùng tenancy đã đăng ký và mọi availability domain. Mẫu ghi vào `capacity.jsonl` (giữ 30 ngày), thống kê theo cửa sổ 7 ngày: tỷ lệ có chỗ, số máy trung bình còn dư, lần cuối có chỗ, giờ UTC tốt nhất; chỉ xếp hạng khi đủ 12 mẫu.
 
 ```sh
 python capacity.py once --config config.json      # một lượt + in thống kê
-python capacity.py watch --interval 900           # liên tục (tối thiểu 300 giây; chỉ một tiến trình mỗi thư mục)
+python capacity.py watch --interval 300           # liên tục (tối thiểu 300 giây; chỉ một tiến trình mỗi thư mục)
 python capacity.py stats                          # chỉ xem thống kê
-docker compose --profile monitor up -d capacity   # chạy liên tục trong Docker (tùy chọn, không tự bật)
+docker compose up --build -d dashboard capacity   # tự khởi động lại trừ khi chủ động dừng
 ```
-Dashboard mục 5 hiển thị kết quả. Giới hạn (cũng hiện trong kết quả):
+Docker Compose bật quét mặc định sau khi cấu hình. Dùng `docker compose stop capacity` để dừng. Chu kỳ nghỉ 300–330 giây sau mỗi lượt, tăng dần khi lỗi toàn bộ. Bảng vùng tự đọc kết quả mỗi phút khi trang mở và có token. Cần quyền đọc Limits (GetResourceAvailability) cho compartment đã chọn, hoặc tenancy khi chưa đặt compartment. Mỗi AD lấy min(số máy còn chỗ, OCPU còn lại / OCPU yêu cầu, RAM còn lại / RAM yêu cầu), làm tròn xuống. Cộng theo vùng và sắp giảm dần. Không xếp hạng lượt thiếu dữ liệu hoặc quá 20 phút. Đây là ước tính theo hạn mức dịch vụ, chưa xét ổ đĩa, mạng, giá hay khả năng cấp máy thực tế. Không tự đăng ký vùng, không tự tạo VPS. Dùng thư mục dữ liệu riêng cho mỗi tenancy. Giới hạn (cũng hiện trong kết quả):
 
 - Chỉ đo được vùng tenancy đã đăng ký. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ ở vùng gốc, nên `best_for_free_allowance` chỉ xét vùng gốc; vùng khác chỉ hữu ích nếu bạn chấp nhận trả phí (PAYG).
 - Không đo được "vùng nào dễ đăng ký" cho tài khoản chưa tồn tại: không có API công khai, và công cụ không tạo tài khoản hay thử đăng ký để dò.
@@ -82,4 +85,4 @@ python registration.py --check
 python registration.py
 ```
 
-The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a dedicated Chromium profile and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. The profile is outside the repository and must remain private. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.
+The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a fresh non-persistent Chromium context and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. Closing the assistant discards browser cookies and storage. Existing profiles and private configuration files remain untouched. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.

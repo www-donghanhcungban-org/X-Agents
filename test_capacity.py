@@ -104,4 +104,36 @@ class WatchTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             with self.assertRaises(SystemExit): capacity.watch('c.json', d, 300, max_cycles=1)
 
+class RegionTests(unittest.TestCase):
+    def test_current_ranking(self):
+        def row(region, ad, count, cpu, ram):
+            return S(region, ad, 'AVAILABLE', 0, count, ocpu_left=cpu, ram_left=ram, **C)
+        rows = [row('a','one',10,4,120), row('a','two',10,20,12),
+                row('b','one',2,40,240), S('c','one','ERROR',0),
+                row('c','two',55,100,600), S('d','old','AVAILABLE',1)]
+        st = capacity.stats(rows, now=NOW)
+        self.assertEqual([(r['region'],r['slots']) for r in st['regions']],
+                         [('a',3),('b',2),('c',None)])
+        self.assertEqual(st['regions'][0]['best_ad'], 'one')
+        old = capacity.stats(rows, now=NOW+dt.timedelta(minutes=21))
+        self.assertTrue(old['stale'])
+        self.assertTrue(all(r['slots'] is None for r in old['regions']))
+
+    def test_limits_and_scope(self):
+        from unittest.mock import Mock
+        sdk = fake_sdk(ProbeTests.regions[:1], ProbeTests.ads, {('r-home','AD-1'):'AVAILABLE'})
+        sdk.limits = Mock()
+        get = sdk.limits.LimitsClient.return_value.get_resource_availability
+        get.return_value.data.available = 12
+        rows = capacity.probe('DEFAULT', dict(C, compartment_id='target'), sdk=sdk, now=NOW)
+        self.assertEqual([x.kwargs['limit_name'] for x in get.call_args_list],
+                         ['standard-a1-core-count','standard-a1-memory-count'])
+        self.assertEqual(get.call_args.kwargs['compartment_id'],'target')
+        st = capacity.stats([S('old','x','AVAILABLE')] + rows, now=NOW)
+        self.assertEqual(len(st['groups']),1)
+        self.assertEqual(st['regions'][0]['slots'],1)
+        get.side_effect = PermissionError()
+        rows = capacity.probe('DEFAULT', C, sdk=sdk, now=NOW)
+        self.assertIsNone(capacity.stats(rows, now=NOW)['regions'][0]['slots'])
+
 if __name__ == '__main__': unittest.main()

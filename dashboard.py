@@ -2,7 +2,8 @@
 import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
-from worker import validate
+from worker import validate, summary, launch_inputs, check_allowance as validate_cost
+from account import account_stage
 import modes, payment, capacity
 
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
@@ -24,6 +25,16 @@ def tail():
         f.seek(max(0,p.stat().st_size-32768))
         return "\n".join(f.read().decode(errors="replace").splitlines()[-50:])
 
+def verify_account():
+    import oci
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None:
+            raise ValueError("Worker already running")
+        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        cfg = oci.config.from_file(profile_name=config.get("profile", "DEFAULT"))
+        return account_stage(oci, cfg, ROOT, record_free=True)
+
+
 def start():
     global PROCESS
     with LOCK:
@@ -32,6 +43,8 @@ def start():
         validate(config)
         modes.gate(ROOT,config)
         if read_state().get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
+        validate_cost(config)
+        launch_inputs(config, ROOT)
         with (ROOT/"worker.log").open("a") as log:
             PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
 
@@ -68,12 +81,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e: return self.send(400,json.dumps({"error":str(e)}))
         if path=="/api/mode": return self.send(200,json.dumps(modes.describe(ROOT)))
         if path=="/api/status":
-            return self.send(200,json.dumps({"state":read_state(),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
+            return self.send(200,json.dumps({"state":summary(read_state()),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
         self.send(404,"{}")
     def do_POST(self):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
         u=urlsplit(self.path); q=parse_qs(u.query)
         try:
+            if u.path == "/api/account":
+                try: stage = verify_account()
+                except Exception: return self.send(503, '{"error":"Cannot verify OCI subscription"}')
+                return self.send(200, json.dumps({"stage": stage}))
             if u.path=="/api/start": start()
             elif u.path=="/api/stop": stop()
             elif u.path=="/api/mode": modes.select(ROOT,(q.get("mode") or [""])[0])
