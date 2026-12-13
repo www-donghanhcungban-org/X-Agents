@@ -162,7 +162,7 @@ def region_snapshot(samples, now):
         if r['slots'] is None:
             r.update(best_ad=None, best_slots=None)
     rows.sort(key=lambda r: (r['quota_slots'] is None, not r['available_ads'],
-                             -(r['quota_slots'] or 0), -(r['slots'] or 0), r['region']))
+                             r['slots'] is None, -(r['slots'] or 0), -(r['quota_slots'] or 0), r['region']))
     return dict(regions=rows, sampled_at=stamp.isoformat(), stale=stale,
                 shape=[samples[-1].get('ocpus'), samples[-1].get('memory_gb')])
 
