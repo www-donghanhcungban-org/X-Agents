@@ -85,6 +85,11 @@ class ProbeTests(unittest.TestCase):
         capacity.cycle(d, C, sdk=sdk, now=NOW)
         rows = capacity.load(p)
         self.assertEqual(len(rows), 1); self.assertEqual(rows[0]['ts'], NOW.isoformat())
+        other = capacity.load(pathlib.Path(d) / 'capacity-4-24.jsonl')
+        self.assertEqual((other[0]['ocpus'], other[0]['memory_gb']), (4, 24))
+        self.assertNotEqual(rows[0]['scope'], other[0]['scope'])
+        self.assertEqual(capacity.load_stats(d, shape='4-24', now=NOW)['shape'], [4, 24])
+        with self.assertRaises(ValueError): capacity.load_stats(d, shape='../secret')
 
 class WatchTests(unittest.TestCase):
     def test_interval_floor_and_single_instance(self):

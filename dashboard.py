@@ -74,7 +74,10 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path=="/": return self.send(200,PAGE,"text/html")
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
-        if path=="/api/capacity": return self.send(200,json.dumps(capacity.load_stats(ROOT)))
+        if path=="/api/capacity":
+            shape=parse_qs(urlsplit(self.path).query).get('shape',['2-12'])[0]
+            try: return self.send(200,json.dumps(capacity.load_stats(ROOT,shape=shape)))
+            except ValueError: return self.send(400,'{"error":"Invalid shape"}')
         if path=="/api/card":
             q=parse_qs(urlsplit(self.path).query)
             try: return self.send(200,json.dumps(payment.assess((q.get("kind") or [""])[0],(q.get("pin") or ["0"])[0]=="1")))
@@ -89,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/account":
                 try: stage = verify_account()
-                except Exception: return self.send(503, '{"error":"Cannot verify OCI subscription"}')
+                except FileNotFoundError: return self.send(503, json.dumps({"error":"Không tìm thấy cấu hình OCI hoặc config.json trên máy dashboard."}))
+                except Exception as e: return self.send(503, json.dumps({"error":"Không xác minh được OCI. Kiểm tra profile, quyền đọc subscription và kết nối.", "error_type":type(e).__name__}))
                 return self.send(200, json.dumps({"stage": stage}))
             if u.path=="/api/start": start()
             elif u.path=="/api/stop": stop()
