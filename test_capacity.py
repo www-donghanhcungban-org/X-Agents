@@ -119,6 +119,17 @@ class RegionTests(unittest.TestCase):
         self.assertTrue(old['stale'])
         self.assertTrue(all(r['slots'] is None for r in old['regions']))
 
+    def test_available_without_physical_count(self):
+        rows = [S('a','ad', 'AVAILABLE', 0, None, ocpu_left=246, ram_left=1642, **C),
+                S('b','ad', 'OUT_OF_HOST_CAPACITY', 0, ocpu_left=500, ram_left=4000, **C)]
+        report = capacity.stats(rows, now=NOW)
+        first = report['regions'][0]
+        self.assertEqual(first['region'], 'a')
+        self.assertEqual(first['quota_slots'], 123)
+        self.assertEqual(first['available_ads'], 1)
+        self.assertIsNone(first['slots'])
+        self.assertIsNone(report['groups'][0]['avg_available_count'])
+
     def test_instance_auth_has_no_profile_dependency(self):
         from unittest.mock import Mock
         sdk = fake_sdk(ProbeTests.regions[:1], ProbeTests.ads, {('r-home','AD-1'):'AVAILABLE'})

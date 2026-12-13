@@ -134,17 +134,23 @@ def region_snapshot(samples, now):
         if _parse(s['ts']) != stamp:
             continue
         r = regions.setdefault(s['region'], dict(region=s['region'], home=s['home'],
-            domains=0, measured=0, slots=0, best_ad=None, best_slots=0, details=[]))
+            domains=0, measured=0, quota_slots=0, available_ads=0, slots=0, best_ad=None, best_slots=0, details=[]))
         r['domains'] += 1
         count = 0 if s['status'] == FULL else s.get('available_count')
         slots = None
-        if (s['status'] in (AVAILABLE, FULL) and type(count) is int and count >= 0
-                and 'ocpu_left' in s and 'ram_left' in s):
-            slots = int(min(count, s['ocpu_left'] // s['ocpus'], s['ram_left'] // s['memory_gb']))
+        if (s['status'] in (AVAILABLE, FULL) and 'ocpu_left' in s and 'ram_left' in s):
+            quota = int(min(s['ocpu_left'] // s['ocpus'], s['ram_left'] // s['memory_gb']))
             r['measured'] += 1
-            r['slots'] += slots
-            if slots > r['best_slots']:
-                r.update(best_ad=s['ad'], best_slots=slots)
+            r['quota_slots'] += quota
+            r['available_ads'] += int(s['status'] == AVAILABLE and quota > 0)
+            if type(count) is int and count >= 0:
+                slots = min(count, quota)
+                if r['slots'] is not None:
+                    r['slots'] += slots
+                if slots > r['best_slots']:
+                    r.update(best_ad=s['ad'], best_slots=slots)
+            else:
+                r['slots'] = None
         r['details'].append(dict(ad=s['ad'], status=s['status'], hosts=count,
             ocpus=s.get('ocpu_left'), ram_gb=s.get('ram_left'), slots=slots,
             quota_error=s.get('quota_error')))
@@ -152,8 +158,11 @@ def region_snapshot(samples, now):
     for r in rows:
         r['complete'] = r['measured'] == r['domains']
         if stale or not r['complete']:
-            r.update(slots=None, best_ad=None, best_slots=None)
-    rows.sort(key=lambda r: (r['slots'] is None, -(r['slots'] or 0), r['region']))
+            r.update(slots=None, quota_slots=None, available_ads=None)
+        if r['slots'] is None:
+            r.update(best_ad=None, best_slots=None)
+    rows.sort(key=lambda r: (r['quota_slots'] is None, not r['available_ads'],
+                             -(r['quota_slots'] or 0), -(r['slots'] or 0), r['region']))
     return dict(regions=rows, sampled_at=stamp.isoformat(), stale=stale,
                 shape=[samples[-1].get('ocpus'), samples[-1].get('memory_gb')])
 
@@ -174,10 +183,12 @@ def stats(samples, now=None, window_days=7, min_samples=12):
             if s['status'] == 'ERROR': errors['%s @ %s: %s' % (s['region'], s['ad'], s.get('error', '?'))] += 1
             continue  # HARDWARE_NOT_SUPPORTED etc. are not capacity signals
         d = g.setdefault((s['region'], s['ad']), {'region': s['region'], 'ad': s['ad'], 'home': bool(s.get('home')), 'n': 0, 'avail': 0,
-                                                 'count_sum': 0, 'last_ts': None, 'last_status': None, 'last_available_at': None,
+                                                 'count_sum': 0, 'known': 0, 'last_ts': None, 'last_status': None, 'last_available_at': None,
                                                  'hours': collections.defaultdict(lambda: [0, 0])})
         ok = s['status'] == AVAILABLE
         d['n'] += 1; d['avail'] += ok; d['count_sum'] += (s.get('available_count') or 0) if ok else 0
+        if ok and s.get('available_count') is not None:
+            d['known'] += 1
         if d['last_ts'] is None or t >= d['last_ts']: d['last_ts'], d['last_status'] = t, s['status']
         if ok and (d['last_available_at'] is None or t > d['last_available_at']): d['last_available_at'] = t
         h = d['hours'][t.astimezone(datetime.timezone.utc).hour]; h[0] += ok; h[1] += 1
@@ -187,11 +198,11 @@ def stats(samples, now=None, window_days=7, min_samples=12):
         groups.append({'region': d['region'], 'ad': d['ad'], 'home': d['home'], 'free_allowance_applies': d['home'],
                        'samples': d['n'], 'ranked': d['n'] >= min_samples,
                        'availability_ratio': round(d['avail'] / d['n'], 3),
-                       'avg_available_count': round(d['count_sum'] / d['avail'], 1) if d['avail'] else 0,
+                       'avg_available_count': round(d['count_sum'] / d['known'], 1) if d['known'] else None,
                        'last_status': d['last_status'],
                        'last_available_at': d['last_available_at'].isoformat() if d['last_available_at'] else None,
                        'best_hours_utc': [h for h, _ in hrs]})
-    groups.sort(key=lambda x: (not x['ranked'], -x['availability_ratio'], -x['avg_available_count'], -x['samples']))
+    groups.sort(key=lambda x: (not x['ranked'], -x['availability_ratio'], -(x['avg_available_count'] or 0), -x['samples']))
     ranked = [x for x in groups if x['ranked']]
     pick = lambda xs: next(iter(xs), None)
     return {**region_snapshot(samples, now), 'window_days': window_days, 'min_samples': min_samples, 'groups': groups,
