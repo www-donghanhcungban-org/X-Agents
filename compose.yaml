@@ -10,3 +10,12 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+  capacity:
+    build: .
+    command: ['python', '-u', 'capacity.py', 'watch', '--config', '/data/config.json', '--data', '/data', '--interval', '300']
+    volumes:
+      - ./data:/data
+      - ./oci:/home/app/.oci:ro
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true

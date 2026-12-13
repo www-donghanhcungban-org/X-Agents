@@ -1,4 +1,5 @@
 """Single-host, fail-closed provisioning for an explicitly verified paid tenancy."""
+import modes
 import argparse
 import base64
 import datetime
@@ -78,10 +79,30 @@ def validate(c):
         raise ValueError("Exceeds manually verified remaining free allowance")
 
 
+def verification_age(c):
+    """Seconds since the manual allowance verification; exits cleanly on bad input."""
+    raw=c.get('verified_at_utc')
+    if not raw: raise SystemExit('Record current allowance verification timestamp')
+    try: t=datetime.datetime.fromisoformat(raw)
+    except (TypeError,ValueError): raise SystemExit('verified_at_utc must be an ISO 8601 timestamp')
+    if t.tzinfo is None: raise SystemExit('verified_at_utc must include a timezone, e.g. 2026-01-01T00:00:00+00:00')
+    return (datetime.datetime.now(datetime.timezone.utc)-t).total_seconds()
+
+
+def verify_plan(oci, cfg, root, c):
+    if c.get("mode", "payg") == "payg":
+        require_payg(oci, cfg, root)
+    else:
+        stage = account_stage(oci, cfg, root, record_free=True)
+        if stage != "free_verified":
+            raise PlanBlocked(stage)
+
+
 def check_allowance(c):
     validate(c)
-    if c.get("confirmed_payg_and_zero_cost") is not True:
-        raise ValueError("Manual PAYG and cost verification required")
+    mode = c.get("mode", "payg")
+    if mode not in modes.MODES or c.get(modes.MODES[mode]["confirm"]) is not True:
+        raise ValueError("Manual plan and cost verification required")
     require_fresh(c.get("verified_at_utc"))
 
 
@@ -248,7 +269,7 @@ def run_job(oci, c, s, path, client, details, cfg):
             save(path, s)
             print("Matching instance exists; reconcile before any new job", flush=True)
             return
-        require_payg(oci, cfg, path.parent)
+        verify_plan(oci, cfg, path.parent, c)
         # A slow read-only request must not let stale approval pass the launch gate.
         check_allowance(c)
         if s.get("first_attempt_at_utc"):
@@ -300,6 +321,7 @@ def main():
         return
     if not a.reconcile:
         validate(c)
+        modes.check_shape(c)
     if not (a.apply or a.preflight or a.reconcile):
         print("Dry run: local allowance checks passed. No cloud calls.")
         return
@@ -326,7 +348,8 @@ def main():
         if a.apply and s["status"] in TERMINAL:
             print(json.dumps(summary(s)), flush=True)
             return
-        require_payg(oci, cfg, root)
+        modes.gate(root, c)
+        verify_plan(oci, cfg, root, c)
         preflight(oci, c, cfg, client, network)
         if a.preflight:
             print("Read-only OCI preflight passed; pricing, quota, capacity and SSH are not verified.")

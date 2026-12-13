@@ -6,11 +6,10 @@ oci
 *.key
 config.json
 state.json
-
-.state-*.tmp
-worker.lock
-worker.log
-*.registration
-.venv
-__pycache__
+progress.json
+capacity.jsonl
+capacity.lock
 free-tier.json
+.state-*.tmp
+*.registration
+capacity.tmp

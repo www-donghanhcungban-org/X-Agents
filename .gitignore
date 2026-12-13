@@ -1,5 +1,6 @@
 config.json
 state.json
+progress.json
 state.tmp
 worker.lock
 *.pem
@@ -11,7 +12,9 @@ __pycache__/
 data/
 oci/
 worker.log
-
+capacity.jsonl
+capacity.lock
+free-tier.json
 .state-*.tmp
 *.registration
-free-tier.json
+capacity.tmp

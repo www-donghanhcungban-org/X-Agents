@@ -1,13 +1,50 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
 
-## Required sequence — Free Tier → PAYG → VPS
+## Hai chế độ / Two modes
 
-1. Complete [Oracle signup](https://signup.oraclecloud.com/) and sign in after activation. Use the desktop assistant below for ordinary form fields. The owner handles verification, payment details and acceptance. Existing customers should use their existing account.
-2. Configure the OCI SDK in the home region and copy config.example.json to config.json. Run `python worker.py --account-status` or use **Kiểm tra tài khoản Oracle** with the dashboard token. This needs only the profile, without resource IDs, cost confirmation or a VPS SSH key. The Oracle API must allow region and OSP subscription reads at tenancy scope. A single FREE_TIER/PROMO result records **free_verified** beside config.json. Keep free-tier.json private. It holds a local hash of tenancy and region, not a signed Oracle certificate.
-3. In [Oracle Console](https://cloud.oracle.com/), open Billing & Cost Management → Upgrade and Manage Payment. Review charges and complete the upgrade yourself. While **upgrade_pending**, wait and check again without resubmitting. For **upgrade_error**, review Oracle's message before proceeding.
-4. Repeat the account check. Only **payg_verified** allows preflight and launch. Each launch attempt queries Oracle again and requires PAYG + UPGRADED and either the earlier local Free observation or Oracle's [time_plan_upgrade](https://docs.oracle.com/en-us/iaas/tools/python/latest/api/osp_gateway/models/oci.osp_gateway.models.SubscriptionSummary.html) Free-to-PAYG conversion date. Missing history, ambiguous subscriptions, wrong region, unknown states and API failures block launch. Check profile, permissions and Oracle Support if blocked. Do not create another account.
-5. Verify current charges and allowances separately. Complete config.json, run `python worker.py --preflight`, then explicitly request launch. A successful dry run only checks numbers. The dashboard runs the same worker. In Docker use `docker compose exec dashboard python /app/worker.py --config /data/config.json --account-status`.
+Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free_tier|payg`; đặt cùng giá trị vào `"mode"` trong config.json. Tiến trình lưu ở `progress.json` (đã nằm trong .gitignore). Worker và nút Bắt đầu chỉ chạy khi mọi bước trước "tạo VPS" đã xong.
+
+| Chế độ | Các bước |
+|---|---|
+| `free_tier` | Đăng ký → Xác minh → Kiểm tra hạn mức → Tạo VPS 2 OCPU / 12 GB |
+| `payg` | Đăng ký → Xác minh → Nâng PAYG → Kiểm tra hạn mức → Tạo VPS |
+
+- **Bước thủ công** (đăng ký, xác minh, nâng PAYG) do chính chủ làm trên Oracle; công cụ chỉ ghi nhận xác nhận (`python modes.py done <bước>` hoặc nút trong dashboard). Phải làm đúng thứ tự.
+- **Kiểm tra hạn mức** (`python allowance.py --write-config`, hoặc nút trong dashboard) chỉ đọc: cộng OCPU/RAM A1 và dung lượng boot+block volume đang có trong các compartment truy cập được (home region), so với mức miễn phí. Thành công thì ghi `verified_free_*` và `verified_at_utc` vào config.json; hiệu lực 24 giờ. Đây là ước tính, không thấy hóa đơn: vẫn đối chiếu trong Console. Không bao giờ tự đặt `confirmed_*`.
+- **Xác nhận cuối** do bạn tự đặt trong config.json: `confirmed_free_tier: true` (free_tier) hoặc `confirmed_payg_and_zero_cost: true` (payg). Config cũ không có `mode` được coi là `payg`.
+- **Mức miễn phí giống nhau ở cả hai chế độ.** Theo trang [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) của Oracle, mọi tenancy nhận 1.500 giờ OCPU + 9.000 giờ GB mỗi tháng cho `VM.Standard.A1.Flex` (= 2 OCPU / 12 GB chạy cả tháng) và tổng 200 GB boot + block volume. Nâng PAYG không làm tăng mức này, phần vượt bị tính phí, nên cả hai chế độ chặn ở 2 OCPU / 12 GB / 200 GB.
+- Máy Always Free nhàn rỗi (7 ngày: CPU p95, mạng và RAM A1 đều dưới 20%) có thể bị Oracle thu hồi. Chưa tìm thấy tài liệu chính thức nói PAYG được miễn trừ; đừng giả định. PAYG cũng không đảm bảo có capacity.
+- Nâng PAYG: Console → Billing → Upgrade and Manage Payment; thẻ có thể bị ủy quyền tạm một khoản và mất 1–2 ngày để hoàn tất. Các con số hạn mức có thể thay đổi, hãy đọc lại trang Oracle trước khi chạy.
+
+## Chuẩn bị thẻ / Card readiness
+
+Dashboard (mục 2) có "Kiểm tra loại thẻ" (`GET /api/card?kind=credit|debit|prepaid|virtual|disposable&pin=0|1`); chỉ nhận loại thẻ, không bao giờ nhận số thẻ, CVV hay OTP. Mỗi nhận định được gắn mức nguồn:
+
+- **Oracle docs** ([ký kết Free Tier](https://docs.oracle.com/en-us/iaas/Content/GSG/Tasks/signingup_topic-Sign_Up_for_Free_Oracle_Cloud_Promotion.htm), [Account Upgrades](https://docs.oracle.com/en-us/iaas/Content/Billing/Tasks/changingpaymentmethod.htm)): debit dùng được nếu có logo Visa/Mastercard/... và không yêu cầu PIN; tạm giữ (ủy quyền) 1 USD khi đăng ký và 100 USD khi nâng PAYG, không phải phí; Oracle đảo ngay, ngân hàng quyết định khi nào hoàn tiền khả dụng; một email chỉ tạo một tài khoản.
+- **Chưa có trong tài liệu đã đọc:** thẻ ảo, thẻ dùng một lần và thẻ trả trước bị từ chối (chỉ có báo cáo ngoài và hướng dẫn Oracle Learn qua kết quả tìm kiếm). Công cụ khuyên tránh nhưng ghi rõ mức nguồn.
+- **Gợi ý thực tế, không phải của Oracle:** số dư khả dụng tối thiểu ≈ 100.000đ (đăng ký) và ≈ 3.000.000đ (nâng PAYG); bật thanh toán quốc tế; kiểm tra hạn mức giao dịch; dùng thẻ vật lý chính chủ, ưu tiên thẻ tín dụng.
+- Không có bảng xếp hạng ngân hàng: không tìm thấy nguồn công khai đáng tin cậy về tỷ lệ từ chối theo ngân hàng, nên công cụ không đưa ra. Dự án cũng không thu thập thống kê về ngân hàng/loại thẻ, dữ liệu chỉ ở máy bạn. Trang Oracle FAQ không đọc được (HTTP 403) và Việt Nam không được nhắc trong các trang đã đọc; kiểm tra lại trên trang đăng ký chính thức.
+
+## Xác minh tài khoản và phục hồi
+Chạy `python worker.py --account-status` hoặc bấm Kiểm tra Free / PAYG khi Free Tier đã kích hoạt, trước khi nâng cấp. Tác vụ cần quyền đọc OSP Subscription và Home Region. PAYG yêu cầu trạng thái UPGRADED cùng lịch sử chuyển đổi của Oracle hoặc bản ghi Free cục bộ đúng tenancy. Chọn đúng mode và hoàn tất checklist. Cả hai chế độ vẫn giới hạn tạo máy ở 2 OCPU / 12 GB. Dùng `--preflight` để kiểm tra trước và `--reconcile` để đối chiếu trạng thái chưa rõ theo tag. Đối chiếu state.json cũ với Console trước khi chuyển phiên bản, tránh xóa và gửi lại.
+
+## Thống kê dung lượng liên tục / Continuous capacity statistics
+
+`capacity.py` lấy mẫu liên tục, chỉ đọc, bằng compute capacity report của OCI (ảnh chụp dung lượng máy chủ, không tạo tài nguyên tính phí) cho đúng shape A1 trong config.json, ở mọi vùng tenancy đã đăng ký và mọi availability domain. Mẫu ghi vào `capacity.jsonl` (giữ 30 ngày), thống kê theo cửa sổ 7 ngày: tỷ lệ có chỗ, số máy trung bình còn dư, lần cuối có chỗ, giờ UTC tốt nhất; chỉ xếp hạng khi đủ 12 mẫu.
+
+```sh
+python capacity.py once --config config.json      # một lượt + in thống kê
+python capacity.py watch --interval 300           # liên tục (tối thiểu 300 giây; chỉ một tiến trình mỗi thư mục)
+python capacity.py stats                          # chỉ xem thống kê
+docker compose up --build -d dashboard capacity   # tự khởi động lại trừ khi chủ động dừng
+```
+Docker Compose bật quét mặc định sau khi cấu hình. Dùng `docker compose stop capacity` để dừng. Chu kỳ nghỉ 300–330 giây sau mỗi lượt, tăng dần khi lỗi toàn bộ. Bảng vùng tự đọc kết quả mỗi phút khi trang mở và có token. Cần quyền đọc Limits (GetResourceAvailability) cho compartment đã chọn, hoặc tenancy khi chưa đặt compartment. Mỗi AD lấy min(số máy còn chỗ, OCPU còn lại / OCPU yêu cầu, RAM còn lại / RAM yêu cầu), làm tròn xuống. Cộng theo vùng và sắp giảm dần. Không xếp hạng lượt thiếu dữ liệu hoặc quá 20 phút. Đây là ước tính theo hạn mức dịch vụ, chưa xét ổ đĩa, mạng, giá hay khả năng cấp máy thực tế. Không tự đăng ký vùng, không tự tạo VPS. Dùng thư mục dữ liệu riêng cho mỗi tenancy. Giới hạn (cũng hiện trong kết quả):
+
+- Chỉ đo được vùng tenancy đã đăng ký. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ ở vùng gốc, nên `best_for_free_allowance` chỉ xét vùng gốc; vùng khác chỉ hữu ích nếu bạn chấp nhận trả phí (PAYG).
+- Không đo được "vùng nào dễ đăng ký" cho tài khoản chưa tồn tại: không có API công khai, và công cụ không tạo tài khoản hay thử đăng ký để dò.
+- Là ảnh chụp, không bảo đảm khởi chạy thành công; không thay thế `allowance.py` (hạn mức miễn phí còn lại).
+- Cần quyền tạo capacity report (ví dụ `manage compute-capacity-reports` ở cấp tenancy, theo ví dụ trong tài liệu Oracle về PostgreSQL; hãy xác nhận trong IAM). Thiếu quyền sẽ hiện ở mục "Lỗi".
 
 ## Docker (Linux)
 Create data and oci directories, copy config.example.json to data/config.json, copy .env.example to .env and set a strong unique DASHBOARD_TOKEN (openssl rand -hex 32). Place the authorized OCI config and API key in oci/; set key_file in that config to /home/app/.oci/your-key.pem and place the SSH public key in data/ with ssh_public_key_file set to /data/your-key.pub. Grant UID 10001 only the access it needs; never publish those files.
@@ -19,11 +56,10 @@ python3 -m venv .venv
 pip install -r requirements.txt
 cp config.example.json config.json
 python worker.py
-python worker.py --preflight
 python worker.py --apply
 
 ## Safety
-Verify actual current PAYG, pricing, tenancy-wide remaining free CPU/RAM/storage and network/image eligibility in Console. Enter remaining verified allowances and timezone-aware verified_at_utc (UTC ISO 8601); confirmation expires after 24h. Local guard is not a billing guarantee. Default dry-run and zero allowance fail closed. A single host and configuration directory only. The default ceiling is 2 OCPU and 12 GB RAM with 1,500 OCPU-hours and 9,000 GB-hours. At 744 hours this forecasts 1,488 OCPU-hours and 8,928 GB-hours. Count all compartments and existing resources. A 200 GB boot disk consumes the entire combined boot/block allowance. Reduce boot_gb if storage is already allocated. The Always Free guide and A1 price list below show different figures. PAYG alone does not establish the higher allowance. Only after independently verifying a higher entitlement for this tenancy, set `confirmed_higher_a1_allowance` to true and enter the verified remaining amounts (maximum 3,000 OCPU-hours and 18,000 GB-hours). Older configurations above the default ceiling will be blocked until reviewed. Check Cost Analysis after launch. Budget alerts do not cap spending. Do not reset uncertain/submitted/stopped state blindly: inspect OCI first. Stop during submission can leave uncertain state. Notifications distinguish launch accepted and Running with public IP. Neither verifies SSH. No live cloud testing, automatic billing check, automatic ZIP lookup, or automatic signup yet.
+Verify actual current PAYG, pricing, tenancy-wide remaining free CPU/RAM/storage and network/image eligibility in Console. Enter remaining verified allowances and timezone-aware verified_at_utc (UTC ISO 8601); confirmation expires after 24h. Local guard is not a billing guarantee. Default dry-run and zero allowance fail closed. A single host and directory only. Do not reset uncertain/submitted/stopped state blindly: inspect OCI first. Stop during submission can leave uncertain state. Notifications distinguish launch accepted and Running with public IP. Neither verifies SSH. No live cloud testing, automatic billing check, automatic ZIP lookup, or automatic signup yet.
 
 ## Read-only discovery and monitoring
 ```sh
@@ -49,22 +85,4 @@ python registration.py --check
 python registration.py
 ```
 
-The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a fresh, non-persistent Chromium context and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. Keep the window open until verification is complete. Closing the assistant discards the browser session, including cookies, local storage and browsing history. Existing browser-profile directories are left untouched and never reopened. The private dotenv file, advisory registration stage and provisioning records remain on disk. Dashboard links use your current browser mode. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.
-
-
-## Provisioning recovery and verification (v0.4)
-
-- `--preflight` uses read-only OCI calls to confirm the configured home region, availability domain, subnet availability/public-IP eligibility and A1 image compatibility. It does not check billing, capacity, routing/firewalls, SSH or IAM permissions for launch.
-- `--apply` persists a private state file before submission, explicitly disables SDK launch retries, and binds the request to the tenancy, region, shape, subnet, image and actual SSH public key. Capacity and rate-limit retries reuse the same token and stop at the token's 24-hour window or the allowance verification deadline. Any ambiguous failure remains uncertain.
-- `python worker.py --config /path/to/config.json --reconcile` only lists instances in the configured compartment; it adopts exactly one instance tagged with the saved job token, updating local state. Name-only, missing or multiple matches require manual review. It never creates, deletes or changes cloud resources. An empty list is not proof of a failed launch. Use `monitor.py` for lifecycle and IP checks.
-- State and lock files are beside the resolved config file, not the shell's current working directory. Relative SSH public-key paths are config-relative. Keep a private local directory on a Linux filesystem; this is not distributed locking.
-- **Upgrade warning:** v0.3 state does not bind the real tenancy or SSH key and has no token timestamp. v0.4 intentionally refuses legacy state. Preserve it, inspect the Oracle Console and billing, and only prepare a separate clean job directory after manually confirming it is safe. Never discard an uncertain job to force another launch.
-
-Oracle references (verify the current terms for your account):
-- [Free Tier resources and home-region volume limits](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
-- [Cloud price list, paid A1 allowances](https://www.oracle.com/cloud/price-list/)
-- [Python SDK ComputeClient and retry-token lifetime](https://docs.oracle.com/en-us/iaas/tools/python/latest/api/core/client/oci.core.ComputeClient.html)
-
-## Offline tests
-
-`python -m unittest -v` covers validation, state persistence, duplicate prevention, retries, reconciliation, preflight and monitoring. `python registration.py --self-test` covers signup helper logic. No live launch, account creation or billing validation is performed by CI.
+The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a fresh non-persistent Chromium context and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. Closing the assistant discards browser cookies and storage. Existing profiles and private configuration files remain untouched. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.

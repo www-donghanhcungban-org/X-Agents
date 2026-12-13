@@ -1,9 +1,10 @@
 """Local-only dashboard. One process, one provisioning job."""
 import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
+from worker import validate, summary, launch_inputs, check_allowance as validate_cost
 from account import account_stage
-from worker import check_allowance, launch_inputs, summary
+import modes, payment, capacity
 
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
 ROOT.mkdir(parents=True,exist_ok=True)
@@ -39,19 +40,26 @@ def start():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: raise ValueError("Worker already running")
         config=json.loads((ROOT/"config.json").read_text())
-        check_allowance(config)
+        validate(config)
+        modes.gate(ROOT,config)
+        if read_state().get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
+        validate_cost(config)
         launch_inputs(config, ROOT)
-        state=read_state()
-        if state.get("status") != "not_started" and state.get("version") != 2: raise ValueError("Legacy state: reconcile in OCI Console before starting")
-        if state.get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
         with (ROOT/"worker.log").open("a") as log:
-            PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--config",str(ROOT/"config.json"),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+            PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+
+def check_allowance():
+    """Read-only OCI check; writes the computed remaining allowance into config.json."""
+    with LOCK:
+        r=subprocess.run([sys.executable,str(SCRIPT.with_name("allowance.py")),"--config","config.json","--write-config"],cwd=ROOT,capture_output=True,text=True,timeout=180)
+    if r.returncode!=0: raise ValueError((r.stdout+r.stderr).strip()[-1500:] or "Allowance check failed")
+    return json.loads(r.stdout)
 
 def stop():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: PROCESS.terminate()
 
-PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -63,25 +71,34 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.end_headers(); self.wfile.write(body.encode())
     def do_GET(self):
-        if self.path=="/": return self.send(200,PAGE,"text/html")
+        path=urlsplit(self.path).path
+        if path=="/": return self.send(200,PAGE,"text/html")
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
-        if self.path=="/api/status":
+        if path=="/api/capacity": return self.send(200,json.dumps(capacity.load_stats(ROOT)))
+        if path=="/api/card":
+            q=parse_qs(urlsplit(self.path).query)
+            try: return self.send(200,json.dumps(payment.assess((q.get("kind") or [""])[0],(q.get("pin") or ["0"])[0]=="1")))
+            except ValueError as e: return self.send(400,json.dumps({"error":str(e)}))
+        if path=="/api/mode": return self.send(200,json.dumps(modes.describe(ROOT)))
+        if path=="/api/status":
             return self.send(200,json.dumps({"state":summary(read_state()),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
         self.send(404,"{}")
     def do_POST(self):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
+        u=urlsplit(self.path); q=parse_qs(u.query)
         try:
-            if self.path == "/api/account":
-                try:
-                    stage = verify_account()
-                except Exception:
-                    return self.send(503, '{"error":"Không xác minh được. Kiểm tra config.json, profile OCI, quyền đọc subscription và kết nối."}')
+            if u.path == "/api/account":
+                try: stage = verify_account()
+                except Exception: return self.send(503, '{"error":"Cannot verify OCI subscription"}')
                 return self.send(200, json.dumps({"stage": stage}))
-            if self.path=="/api/start": start()
-            elif self.path=="/api/stop": stop()
+            if u.path=="/api/start": start()
+            elif u.path=="/api/stop": stop()
+            elif u.path=="/api/mode": modes.select(ROOT,(q.get("mode") or [""])[0])
+            elif u.path=="/api/step": modes.complete_manual(ROOT,(q.get("id") or [""])[0])
+            elif u.path=="/api/allowance": return self.send(200,json.dumps(check_allowance()))
             else: return self.send(404,"{}")
             self.send(200,'{"ok":true}')
-        except (ValueError,OSError,KeyError) as e: self.send(400,json.dumps({"error":str(e)}))
+        except (ValueError,OSError,KeyError,subprocess.SubprocessError) as e: self.send(400,json.dumps({"error":str(e)}))
 
 if __name__=="__main__":
     if not os.environ.get("DASHBOARD_TOKEN"): print("Local dashboard token:",TOKEN,flush=True)
