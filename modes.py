@@ -8,7 +8,7 @@ import argparse, datetime, json, pathlib
 
 # Oracle docs (Always Free Resources): all tenancies get 1,500 OCPU-hours and 9,000 GB-hours
 # of A1 per month (= 2 OCPU / 12 GB all month) and 200 GB of boot+block storage.
-# PAYG does not raise this; usage above it is billed, so both modes share the same cap.
+# Use one conservative application ceiling even when a paid contract differs.
 FREE_CAP = {'ocpus': 2, 'memory_gb': 12, 'storage_gb': 200, 'ocpu_hours': 1500, 'ram_hours': 9000}
 ALLOWANCE_MAX_AGE = 86400
 HOURS_PER_MONTH = 744
@@ -58,7 +58,7 @@ def select(root, mode):
 def _pending(p):
     """First step (excluding provision) not yet done, or None."""
     for sid, _, _ in MODES[p['mode']]['steps']:
-        if sid == 'provision': return None
+        if sid == 'provision': break
         if sid not in p['done']: return sid
     return None
 
@@ -116,7 +116,7 @@ def gate(root, c):
     nxt = _pending(p)
     if nxt: raise ValueError('Complete step "%s" first' % nxt)
     age = allowance_age(p)
-    if age is None or not 0 <= age <= ALLOWANCE_MAX_AGE: raise ValueError('Allowance check missing or older than 24h; run it again')
+    if age is None or not 0 <= age < ALLOWANCE_MAX_AGE: raise ValueError('Allowance check missing or older than 24h; run it again')
     if c.get(MODES[mode]['confirm']) is not True: raise ValueError('Set %s=true in config.json after checking Console' % MODES[mode]['confirm'])
 
 
@@ -129,7 +129,12 @@ def describe(root):
     for sid, title, kind in MODES[p['mode']]['steps']:
         done = provisioned if sid == 'provision' else sid in p['done']
         out['steps'].append({'id': sid, 'title': title, 'kind': kind, 'done': done, 'current': sid == (nxt or 'provision') and not done})
-    out['ready'] = nxt is None
+    age = allowance_age(p)
+    out['ready'] = nxt is None and age is not None and 0 <= age < ALLOWANCE_MAX_AGE
+    if nxt is None and not out['ready'] and not provisioned:
+        for step in out['steps']:
+            if step['id'] in ('allowance', 'provision'):
+                step.update(done=False, current=step['id'] == 'allowance')
     return out
 
 

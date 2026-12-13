@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 from worker import validate, summary, launch_inputs, check_allowance as validate_cost
 from account import account_stage
 import modes, payment, capacity
+import tempfile
 try: import registration  # absent in the Docker image: signup assistant needs a desktop browser
 except ImportError: registration=None
 
@@ -55,7 +56,10 @@ def check_allowance():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: raise ValueError("Pause the worker before refreshing the allowance")
         r=subprocess.run([sys.executable,str(SCRIPT.with_name("allowance.py")),"--config","config.json","--write-config"],cwd=ROOT,capture_output=True,text=True,timeout=180)
-    if r.returncode!=0: raise ValueError((r.stdout+r.stderr).strip()[-1500:] or "Allowance check failed")
+    if r.returncode == 2:
+        raise ValueError(", ".join(json.loads(r.stdout)["problems"]))
+    if r.returncode:
+        raise ValueError("Kiểm tra cấu hình OCI, quyền đọc tài nguyên và vùng gốc.")
     return json.loads(r.stdout)
 
 REG_ENV=(registration.PRIVATE/".env.registration") if registration else None
@@ -74,11 +78,15 @@ def reg_quote(v): return '"'+v.replace("\\","\\\\").replace('"','\\"')+'"'
 def private_write(path,text):
     """Atomic write, directory 0700 and file 0600 (owner-only), for personal data."""
     path.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
-    tmp=path.with_name(path.name+".tmp")
-    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
-    if hasattr(os,"fchmod"): os.fchmod(fd,0o600)
-    with os.fdopen(fd,"w") as f: f.write(text)
-    os.replace(tmp,path)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            pathlib.Path(tmp.name).unlink(missing_ok=True)
+
 
 def history_load():
     try: rows=json.loads(REG_HISTORY.read_text())
@@ -174,7 +182,18 @@ class Handler(BaseHTTPRequestHandler):
             q=parse_qs(urlsplit(self.path).query)
             try: return self.send(200,json.dumps(payment.assess((q.get("kind") or [""])[0],(q.get("pin") or ["0"])[0]=="1")))
             except ValueError as e: return self.send(400,json.dumps({"error":str(e)}))
-        if path=="/api/mode": return self.send(200,json.dumps(modes.describe(ROOT)))
+        if path=="/api/mode":
+            info = modes.describe(ROOT)
+            try:
+                config = json.loads((ROOT / "config.json").read_text())
+                modes.gate(ROOT, config)
+                validate_cost(config)
+                status = read_state()["status"]
+                info["can_start"] = status in ("ready", "not_started", "waiting", "paused") and not (
+                    PROCESS and PROCESS.poll() is None)
+            except (OSError, ValueError, KeyError, TypeError):
+                info["can_start"] = False
+            return self.send(200,json.dumps(info))
         if path=="/api/status":
             return self.send(200,json.dumps({"state":summary(read_state()),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
         self.send(404,"{}")
@@ -187,10 +206,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 <= n <= 16384: raise ValueError("Dữ liệu quá lớn")
                 data=json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(data,dict): raise ValueError("Dữ liệu không hợp lệ")
-                reg_save(data); return self.send(200,'{"ok":true}')
+                with LOCK: reg_save(data)
+                return self.send(200,'{"ok":true}')
             if u.path=="/api/registration/launch": reg_launch(); return self.send(200,'{"ok":true}')
-            if u.path=="/api/registration/history/delete": history_delete((q.get("id") or [""])[0]); return self.send(200,'{"ok":true}')
-            if u.path=="/api/registration/delete": reg_delete(); return self.send(200,'{"ok":true}')
+            if u.path=="/api/registration/history/delete":
+                with LOCK: history_delete((q.get("id") or [""])[0])
+                return self.send(200,'{"ok":true}')
+            if u.path=="/api/registration/delete":
+                with LOCK: reg_delete()
+                return self.send(200,'{"ok":true}')
             if u.path == "/api/account":
                 try: stage = verify_account()
                 except FileNotFoundError: return self.send(503, json.dumps({"error":"Không tìm thấy cấu hình OCI hoặc config.json trên máy dashboard."}))

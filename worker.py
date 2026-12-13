@@ -214,7 +214,11 @@ def load_state(path, binding):
         timestamp(s.get("first_attempt_at_utc"))
         if not s["attempts"]:
             raise ValueError("Invalid attempt count")
-    if s["status"] == "submitted" and not isinstance(s.get("instance_id"), str):
+    if s["status"] != "submitted" and "instance_id" in s:
+        raise ValueError("Existing instance ID cannot be relaunched")
+    if s["status"] == "waiting" and (not s["attempts"] or not s.get("next_attempt_at_utc")):
+        raise ValueError("Incomplete retry schedule")
+    if s["status"] == "submitted" and not (isinstance(s.get("instance_id"), str) and s["instance_id"]):
         raise ValueError("Submitted state missing instance ID")
     if s.get("next_attempt_at_utc") is not None:
         timestamp(s["next_attempt_at_utc"])
@@ -269,6 +273,9 @@ def reconcile(oci, client, c, s, path):
         raise ValueError("Tagged instance does not match saved instance ID")
     if not s["attempts"]:
         raise ValueError("Unexpected tag match before any recorded launch attempt")
+    s.pop("next_attempt_at_utc", None)
+    s.pop("next_ad", None)
+    s.pop("pause_reason", None)
     s.update(status="submitted", instance_id=i.id)
     save(path, s)
     return {"status": "submitted", "instance_id": i.id,
@@ -280,7 +287,14 @@ def is_retryable(error):
         error.status == 500 and "out of host capacity" in (error.message or "").lower())
 
 
-def run_job(oci, c, s, path, client, details, cfg, gate=None):
+def check_live_inventory(oci, cfg, c):
+    import allowance
+    report = allowance.evaluate(allowance.collect_config(oci, cfg), c)
+    if not report["ok"]:
+        raise ValueError("Insufficient remaining A1 or storage allowance")
+
+
+def run_job(oci, c, s, path, client, details, cfg, gate=None, inventory=None):
     if s["status"] in TERMINAL:
         return
     ads = domains(c)
@@ -308,7 +322,14 @@ def run_job(oci, c, s, path, client, details, cfg, gate=None):
             save(path, s)
             print("Matching instance exists; reconcile before any new job", flush=True)
             return
-        verify_plan(oci, cfg, path.parent, c)
+        try:
+            verify_plan(oci, cfg, path.parent, c)
+            if inventory:
+                inventory()
+        except Exception:
+            s.update(status="paused", pause_reason="plan_or_inventory_check_failed")
+            save(path, s)
+            raise
         # A slow read-only request must not let stale approval pass the launch gate.
         try:
             check_allowance(c)
@@ -506,6 +527,7 @@ def main():
         verify_plan(oci, cfg, root, c)
         preflight(oci, c, cfg, client, network)
         if a.preflight:
+            check_live_inventory(oci, cfg, c)
             print("Read-only OCI preflight passed; pricing, quota, capacity and SSH are not verified.")
             return
         details = oci.core.models.LaunchInstanceDetails(
@@ -519,7 +541,13 @@ def main():
             create_vnic_details=oci.core.models.CreateVnicDetails(
                 subnet_id=c["subnet_id"], assign_public_ip=True),
             metadata={"ssh_authorized_keys": public_key}, freeform_tags={TAG: s["token"]})
-        run_job(oci, c, s, path, client, details, cfg, gate=lambda: modes.gate(root, c))
+        def current_gate():
+            if json.loads(config_path.read_text(encoding="utf-8")) != c:
+                raise ValueError("Configuration changed while waiting")
+            modes.gate(root, c)
+
+        run_job(oci, c, s, path, client, details, cfg, gate=current_gate,
+                inventory=lambda: check_live_inventory(oci, cfg, c))
         print(json.dumps(summary(s)), flush=True)
         if s["status"] == "submitted":
             notify("OCI launch accepted; monitoring instance")

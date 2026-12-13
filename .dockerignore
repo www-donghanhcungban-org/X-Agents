@@ -13,3 +13,15 @@ free-tier.json
 .state-*.tmp
 *.registration
 capacity.tmp
+capacity-*.jsonl
+capacity-*.tmp
+registration.log
+registration-history.json
+registration-state.json
+.env.*
+!.env.example
+worker.log
+worker.lock
+.coverage
+.coverage.*
+htmlcov/

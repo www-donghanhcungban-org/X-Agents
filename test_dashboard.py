@@ -115,6 +115,59 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/mode", token=None)[0], 401)
         self.assertEqual(self.req("POST", "/api/allowance", token=None)[0], 401)
 
+    def test_dashboard_job_actions(self):
+        import sys
+        from unittest.mock import Mock
+        from types import SimpleNamespace as NS
+        from test_provisioning import config
+        root = pathlib.Path(tempfile.mkdtemp())
+        with patch.object(dashboard, 'ROOT', root), patch.object(dashboard, 'PROCESS', None), patch.dict(
+                sys.modules, oci=Mock()), patch.object(dashboard, 'account_stage',return_value='free_verified'):
+            self.assertEqual(self.req('POST','/api/account')[0],503)
+            (root/'config.json').write_text(json.dumps(dict(config(),mode='free_tier',confirmed_free_tier=True,
+                                                          ocpus=2,memory_gb=12)))
+            modes.select(root,'free_tier')
+            for step in ('register','verify'):
+                modes.complete_manual(root,step)
+            modes.complete_auto(root,'allowance')
+            self.assertTrue(self.req_json('GET','/api/mode')[1]['can_start'])
+            self.assertEqual(self.req_json('POST','/api/account')[1]['stage'],'free_verified')
+            self.assertEqual(self.req('GET','/api/capacity?shape=no')[0],400)
+            with patch('dashboard.subprocess.run') as run:
+                for action in ('prepare','allowance','reconcile'):
+                    run.return_value=NS(returncode=1,stderr='private')
+                    status,_,body=self.req('POST','/api/'+action)
+                    self.assertEqual(status,400)
+                    self.assertNotIn('private',body)
+                    run.return_value=NS(returncode=0,stdout='{"ok":true}')
+                    self.assertTrue(self.req_json('POST','/api/'+action)[1]['ok'])
+                run.return_value=NS(returncode=2,stdout='{"problems":["Storage"]}')
+                self.assertIn('Storage',self.req('POST','/api/allowance')[2])
+            with patch('dashboard.launch_inputs'), patch('dashboard.subprocess.Popen') as proc:
+                proc.return_value.poll.return_value=None
+                self.assertEqual(self.req('POST','/api/start')[0],200)
+                self.assertIn('--apply',proc.call_args.args[0])
+                self.assertEqual(self.req('POST','/api/account')[0],503)
+                self.assertEqual(self.req('POST','/api/prepare')[0],400)
+                (root/'worker.log').write_text('old\n'+'new\n'*50)
+                self.assertNotIn('old',self.req_json('GET','/api/status')[1]['logs'])
+                self.req('POST','/api/stop')
+                proc.return_value.terminate.assert_called_once()
+
+    def test_dashboard_without_desktop_dependencies(self):
+        import sys, runpy, contextlib, io
+        with patch.dict(sys.modules,registration=None), patch.dict(os.environ,{},clear=True), patch(
+                'http.server.ThreadingHTTPServer') as srv, contextlib.redirect_stdout(io.StringIO()):
+            runpy.run_path(str(dashboard.SCRIPT.with_name('dashboard.py')),run_name='__main__')
+            self.assertEqual(srv.call_args.args[0],('127.0.0.1',8080))
+        with patch.dict(os.environ,DISPLAY=':0'),patch('os.path.exists',return_value=False), patch(
+                'importlib.util.find_spec',return_value=None):
+            self.assertFalse(dashboard.reg_info()['can_launch'])
+        with self.with_reg_env()[0]:
+            dashboard.history_add({'email':'demo@example.org'})
+            dashboard.history_delete(dashboard.history_load()[0]['id'])
+            self.assertFalse(self.hist.exists())
+
     PROFILE = dict(first_name="An", last_name='Nguyen "Van" \\ $HOME', email="an@example.com", phone="0912345678", address1="1 Le Loi",
                    address2="", ward="Ben Nghe", city="Quan 1", state="Ho Chi Minh", postal_code="70000", account_name="",
                    home_region="Singapore", owner_confirmed=True)
