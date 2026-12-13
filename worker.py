@@ -320,10 +320,16 @@ def main():
         print(account_stage(oci, cfg, root, record_free=True))
         return
     if not a.reconcile:
-        validate(c)
-        modes.check_shape(c)
+        try:
+            modes.check_shape(c)
+            validate(c)
+            if a.apply or a.preflight:
+                modes.gate(root, c)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
     if not (a.apply or a.preflight or a.reconcile):
         print("Dry run: local allowance checks passed. No cloud calls.")
+        print("Mode checklist:", json.dumps(modes.describe(root), ensure_ascii=False))
         return
     if not a.reconcile:
         check_allowance(c)
