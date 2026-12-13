@@ -12,6 +12,7 @@ import tempfile
 import time
 import uuid
 
+from account import PlanBlocked, account_stage, require_payg
 from monitor import inspect_with_clients, wait
 from notify import notify
 
@@ -230,7 +231,7 @@ def is_retryable(error):
         error.status == 500 and "out of host capacity" in (error.message or "").lower())
 
 
-def run_job(oci, c, s, path, client, details):
+def run_job(oci, c, s, path, client, details, cfg):
     if s["status"] in TERMINAL:
         return
     for _ in range(s["attempts"], c["max_attempts"]):
@@ -241,6 +242,7 @@ def run_job(oci, c, s, path, client, details):
             save(path, s)
             print("Matching instance exists; reconcile before any new job", flush=True)
             return
+        require_payg(oci, cfg, path.parent)
         # A slow read-only request must not let stale approval pass the launch gate.
         check_allowance(c)
         if s.get("first_attempt_at_utc"):
@@ -276,6 +278,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default="config.json")
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--account-status", action="store_true",
+                      help="Check Oracle plan and record a verified Free Tier before upgrading")
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--reconcile", action="store_true")
@@ -283,6 +287,11 @@ def main():
     config_path = pathlib.Path(a.config).resolve()
     root = config_path.parent
     c = json.loads(config_path.read_text(encoding="utf-8"))
+    if a.account_status:
+        import oci
+        cfg = oci.config.from_file(profile_name=c.get("profile", "DEFAULT"))
+        print(account_stage(oci, cfg, root, record_free=True))
+        return
     if not a.reconcile:
         validate(c)
     if not (a.apply or a.preflight or a.reconcile):
@@ -311,6 +320,7 @@ def main():
         if a.apply and s["status"] in TERMINAL:
             print(json.dumps(summary(s)), flush=True)
             return
+        require_payg(oci, cfg, root)
         preflight(oci, c, cfg, client, network)
         if a.preflight:
             print("Read-only OCI preflight passed; pricing, quota, capacity and SSH are not verified.")
@@ -326,7 +336,7 @@ def main():
             create_vnic_details=oci.core.models.CreateVnicDetails(
                 subnet_id=c["subnet_id"], assign_public_ip=True),
             metadata={"ssh_authorized_keys": public_key}, freeform_tags={TAG: s["token"]})
-        run_job(oci, c, s, path, client, details)
+        run_job(oci, c, s, path, client, details, cfg)
         print(json.dumps(summary(s)), flush=True)
         if s["status"] == "submitted":
             notify("OCI launch accepted; monitoring instance")
@@ -346,6 +356,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except PlanBlocked as error:
+        print("Account blocked:", error, flush=True)
+        raise SystemExit(1) from None
     except (ValueError, KeyError) as error:
         # Never echo arbitrary API bodies or credentials.
         print("Configuration/state check failed:", type(error).__name__, flush=True)

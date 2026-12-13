@@ -2,6 +2,7 @@
 import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
+from account import account_stage
 from worker import check_allowance, launch_inputs, summary
 
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
@@ -23,6 +24,16 @@ def tail():
         f.seek(max(0,p.stat().st_size-32768))
         return "\n".join(f.read().decode(errors="replace").splitlines()[-50:])
 
+def verify_account():
+    import oci
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None:
+            raise ValueError("Worker already running")
+        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        cfg = oci.config.from_file(profile_name=config.get("profile", "DEFAULT"))
+        return account_stage(oci, cfg, ROOT, record_free=True)
+
+
 def start():
     global PROCESS
     with LOCK:
@@ -40,7 +51,7 @@ def stop():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: PROCESS.terminate()
 
-PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text()
+PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -60,6 +71,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
         try:
+            if self.path == "/api/account":
+                try:
+                    stage = verify_account()
+                except Exception:
+                    return self.send(503, '{"error":"Không xác minh được. Kiểm tra config.json, profile OCI, quyền đọc subscription và kết nối."}')
+                return self.send(200, json.dumps({"stage": stage}))
             if self.path=="/api/start": start()
             elif self.path=="/api/stop": stop()
             else: return self.send(404,"{}")

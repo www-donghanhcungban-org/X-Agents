@@ -13,3 +13,4 @@ worker.log
 *.registration
 .venv
 __pycache__
+free-tier.json

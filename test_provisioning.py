@@ -46,9 +46,21 @@ class ProvisioningTests(unittest.TestCase):
         self.client.list_instances.return_value = NS(data=[])
         self.client.launch_instance.return_value = NS(data=NS(id="instance"))
         self.details = object()
+        gate = patch("worker.require_payg")
+        self.gate = gate.start()
+        self.addCleanup(gate.stop)
 
     def run_job(self):
-        worker.run_job(self.oci, self.c, self.s, self.path, self.client, self.details)
+        worker.run_job(self.oci, self.c, self.s, self.path, self.client, self.details, {})
+
+    @patch("worker.time.sleep")
+    def test_plan_rechecked_after_rate_limit(self, sleep):
+        self.client.launch_instance.side_effect = ServiceError(429, "limit")
+        self.gate.side_effect = [None, worker.PlanBlocked("upgrade_pending")]
+        with self.assertRaises(worker.PlanBlocked):
+            self.run_job()
+        self.client.launch_instance.assert_called_once()
+        self.assertEqual(self.gate.call_count, 2)
 
     def test_paid_ceiling_and_manual_verification(self):
         worker.check_allowance(self.c)
