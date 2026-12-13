@@ -57,10 +57,28 @@ def require_fresh(value, now=None):
         raise ValueError("Verification or retry-token window expired (or in the future)")
 
 
+def domains(c):
+    extra = c.get("fallback_ads", [])
+    if not isinstance(extra, list) or any(
+            not isinstance(ad, str) or not ad.strip() or ad != ad.strip() for ad in extra):
+        raise ValueError("Expected a list of fallback AD names")
+    names = [c["availability_domain"], *extra]
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate availability domain")
+    return names
+
+
 def validate(c):
     if not isinstance(c, dict):
         raise ValueError("Configuration must be a JSON object")
-    for key, (low, high) in LIMITS.items():
+    if type(c.get("fast_wait", False)) is not bool:
+        raise ValueError("Expected boolean fast_wait")
+    if "fallback_ads" in c:
+        domains(c)
+    limits = LIMITS
+    if c.get("fast_wait"):
+        limits = dict(LIMITS, retry_seconds=(120, 3600), max_attempts=(1, 720))
+    for key, (low, high) in limits.items():
         value = c.get(key)
         if type(value) not in (int, float) or not low <= value <= high:
             raise ValueError("Invalid or out-of-policy numeric field: " + key)
@@ -149,6 +167,8 @@ def fingerprint(c, cfg, key):
     # Allowance timestamps and retry settings are not part of the launch request.
     launch = {k: c[k] for k in ("compartment_id", "availability_domain", "subnet_id",
                                 "image_id", "name", "ocpus", "memory_gb", "boot_gb")}
+    if c.get("fallback_ads"):
+        launch["fallback_ads"] = c["fallback_ads"]
     launch.update(tenancy=cfg["tenancy"], region=cfg["region"], shape=SHAPE,
                   ssh_sha256=hashlib.sha256(key.encode()).hexdigest())
     return hashlib.sha256(json.dumps(launch, sort_keys=True).encode()).hexdigest()
@@ -183,7 +203,7 @@ def load_state(path, binding):
     if s.get("fingerprint") != binding:
         raise ValueError("Launch identity changed; reconcile previous job first")
     if (s.get("status") not in TERMINAL | {"ready", "waiting", "paused"} or type(s.get("attempts")) is not int
-            or not 0 <= s["attempts"] <= 100):
+            or not 0 <= s["attempts"] <= 720):
         raise ValueError("Invalid job state; reconcile in OCI Console")
     try:
         if str(uuid.UUID(s["token"])) != s["token"]:
@@ -213,12 +233,12 @@ def preflight(oci, c, cfg, client, network):
     if not any(r.is_home_region and r.region_name == cfg["region"] for r in regions):
         raise ValueError("OCI profile must target the tenancy home region")
     ads = pages(identity.list_availability_domains, cfg["tenancy"]).data
-    if not any(a.name == c["availability_domain"] for a in ads):
+    if not set(domains(c)).issubset({a.name for a in ads}):
         raise ValueError("Availability domain not present in selected region")
     subnet = network.get_subnet(c["subnet_id"]).data
     if subnet.lifecycle_state != "AVAILABLE" or subnet.prohibit_public_ip_on_vnic:
         raise ValueError("Subnet is unavailable or prohibits public IP")
-    if subnet.availability_domain and subnet.availability_domain != c["availability_domain"]:
+    if subnet.availability_domain and domains(c) != [subnet.availability_domain]:
         raise ValueError("Subnet availability domain mismatch")
     image = client.get_image(c["image_id"]).data
     if image.lifecycle_state != "AVAILABLE":
@@ -263,6 +283,10 @@ def is_retryable(error):
 def run_job(oci, c, s, path, client, details, cfg, gate=None):
     if s["status"] in TERMINAL:
         return
+    ads = domains(c)
+    ad = s.get("next_ad", ads[0])
+    if ad not in ads:
+        raise ValueError("Saved AD is outside the approved list")
     if s.get("next_attempt_at_utc"):
         delay = (timestamp(s["next_attempt_at_utc"]) - utcnow()).total_seconds()
         if delay > 0:
@@ -299,21 +323,40 @@ def run_job(oci, c, s, path, client, details, cfg, gate=None):
         if not s.get("first_attempt_at_utc"):
             s["first_attempt_at_utc"] = utcnow().isoformat()
         s["attempts"] += 1
-        s["status"] = "uncertain"
+        # Keep the same job tag across ADs, but bind each request token to one payload.
+        token = s["token"]
+        if len(ads) > 1:
+            details.availability_domain = ad
+            if ad != ads[0]:
+                token = str(uuid.uuid5(uuid.UUID(token), ad))
+        s.update(status="uncertain", current_ad=ad)
+        s.pop("next_ad", None)
         s.pop("next_attempt_at_utc", None)
         s.pop("pause_reason", None)
         save(path, s)
         try:
             result = client.launch_instance(
-                details, opc_retry_token=s["token"],
+                details, opc_retry_token=token,
                 retry_strategy=oci.retry.NoneRetryStrategy()).data
         except oci.exceptions.ServiceError as error:
             if not is_retryable(error):
                 raise
+            throttled = error.status == 429
+            s["last_error"] = "rate_limit" if throttled else "out_of_capacity"
             if s["attempts"] < c["max_attempts"]:
-                delay = min(3600, c["retry_seconds"] * 2 ** min(s["attempts"] - 1, 4)
-                            + random.uniform(0, 30))
-                s.update(status="waiting", last_error="rate_limit" if error.status == 429 else "out_of_capacity",
+                if not throttled:
+                    ad = ads[(ads.index(ad) + 1) % len(ads)]
+                if c.get("fast_wait") and not throttled:
+                    delay = c["retry_seconds"] + random.uniform(0, 10)
+                else:
+                    delay = min(3600, c["retry_seconds"] * 2 ** min(s["attempts"] - 1, 4)
+                                + random.uniform(0, 30))
+                if throttled:
+                    headers = getattr(error, "headers", None) or {}
+                    retry = headers.get("Retry-After", headers.get("retry-after"))
+                    if retry and str(retry).isdigit():
+                        delay = max(delay, int(retry))
+                s.update(status="waiting", next_ad=ad,
                          next_attempt_at_utc=(utcnow() + datetime.timedelta(seconds=delay)).isoformat())
                 save(path, s)
                 print("Retryable capacity/rate limit:", s["attempts"], flush=True)

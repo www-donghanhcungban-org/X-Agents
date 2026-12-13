@@ -173,6 +173,42 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(worker.load_state(self.path, 'binding')['status'], 'paused')
         self.client.launch_instance.assert_not_called()
 
+    @patch("worker.time.sleep")
+    def test_fast_rotation_and_throttle(self, sleep):
+        self.c.update(fast_wait=True, retry_seconds=120, max_attempts=5,
+                      fallback_ads=["AD-B"])
+        self.details = NS(freeform_tags={worker.TAG: self.s["token"]})
+        seen = []
+        def launch(details, **kw):
+            seen.append((details.availability_domain, kw["opc_retry_token"]))
+            self.assertEqual(details.freeform_tags[worker.TAG], self.s["token"])
+            if len(seen) == 2:
+                error = ServiceError(429, "limit")
+                error.headers = {"Retry-After": "600"}
+                raise error
+            if len(seen) < 4:
+                raise ServiceError(500, "Out of host capacity")
+            return NS(data=NS(id="one"))
+        self.client.launch_instance.side_effect = launch
+        self.run_job()
+        self.assertEqual([a for a, _ in seen], ["test-AD-1", "AD-B", "AD-B", "test-AD-1"])
+        self.assertEqual(seen[0], seen[3])
+        self.assertEqual(seen[1], seen[2])
+        self.assertNotEqual(seen[0][1], seen[1][1])
+        self.assertEqual(sleep.call_args_list[1].args[0], 600)
+        self.assertTrue(120 <= sleep.call_args.args[0] <= 130)
+        self.assertEqual(self.s["status"], "submitted")
+
+    def test_fast_policy_and_binding(self):
+        for extras in (["test-AD-1"], "AD-B", [""], [None]):
+            with self.assertRaises(ValueError):
+                worker.validate(dict(self.c, fallback_ads=extras))
+        with self.assertRaises(ValueError):
+            worker.validate(dict(self.c, fast_wait=True, retry_seconds=119))
+        cfg = dict(tenancy="t", region="home")
+        self.assertNotEqual(worker.fingerprint(self.c, cfg, "key"),
+                            worker.fingerprint(dict(self.c, fallback_ads=["B"]), cfg, "key"))
+
     def test_other_service_error_blocks(self):
         self.client.launch_instance.side_effect = ServiceError(500, "Internal error")
         with self.assertRaises(ServiceError):
@@ -229,6 +265,10 @@ class ProvisioningTests(unittest.TestCase):
         self.client.list_image_shape_compatibility_entries.return_value = NS(data=[NS(shape=worker.SHAPE)])
         cfg = {"tenancy": "test", "region": "home"}
         worker.preflight(self.oci, self.c, cfg, self.client, network)
+        identity.list_availability_domains.return_value.data.append(NS(name="AD-B"))
+        network.get_subnet.return_value.data.availability_domain = self.c["availability_domain"]
+        with self.assertRaisesRegex(ValueError, "Subnet"):
+            worker.preflight(self.oci, dict(self.c, fallback_ads=["AD-B"]), cfg, self.client, network)
         self.client.list_image_shape_compatibility_entries.return_value = NS(data=[])
         with self.assertRaises(ValueError):
             worker.preflight(self.oci, self.c, cfg, self.client, network)
