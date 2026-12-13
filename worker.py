@@ -66,6 +66,12 @@ def validate(c):
     for key in ("boot_gb", "max_attempts", "retry_seconds"):
         if type(c[key]) is not int:
             raise ValueError("Expected integer: " + key)
+    # PAYG conversion alone does not establish the larger A1 allowance.
+    if c.get("confirmed_higher_a1_allowance") is not True and (
+            c["ocpus"] > 2 or c["memory_gb"] > 12
+            or c["verified_free_ocpu_hours"] > 1500
+            or c["verified_free_ram_hours"] > 9000):
+        raise ValueError("Verify higher A1 allowance separately or use 2 OCPU / 12 GB and 1500 / 9000 hours")
     if (c["ocpus"] * MONTH_HOURS > c["verified_free_ocpu_hours"]
             or c["memory_gb"] * MONTH_HOURS > c["verified_free_ram_hours"]
             or c["boot_gb"] > c["verified_free_storage_gb"]):

@@ -18,7 +18,7 @@ class ServiceError(Exception):
 
 
 def config():
-    return dict(ocpus=4, memory_gb=24, boot_gb=200,
+    return dict(confirmed_higher_a1_allowance=True, ocpus=4, memory_gb=24, boot_gb=200,
                 verified_free_ocpu_hours=3000, verified_free_ram_hours=18000,
                 verified_free_storage_gb=200, retry_seconds=300, max_attempts=2,
                 confirmed_payg_and_zero_cost=True, verified_at_utc=worker.utcnow().isoformat(),
@@ -61,6 +61,23 @@ class ProvisioningTests(unittest.TestCase):
             self.run_job()
         self.client.launch_instance.assert_called_once()
         self.assertEqual(self.gate.call_count, 2)
+
+    def test_default_budget_and_explicit_higher_allowance(self):
+        legacy = self.c.copy()
+        del legacy["confirmed_higher_a1_allowance"]
+        with self.assertRaises(ValueError):
+            worker.check_allowance(legacy)
+        for flag in (False, 1, "true", None):
+            with self.assertRaises(ValueError):
+                worker.check_allowance(dict(legacy, confirmed_higher_a1_allowance=flag))
+        standard = dict(legacy, ocpus=2, memory_gb=12, verified_free_ocpu_hours=1500,
+                        verified_free_ram_hours=9000)
+        worker.check_allowance(standard)
+        for key, value in (("verified_free_ocpu_hours", 1487),
+                           ("verified_free_ram_hours", 8927),
+                           ("verified_free_storage_gb", 199)):
+            with self.assertRaises(ValueError):
+                worker.check_allowance(dict(standard, **{key: value}))
 
     def test_paid_ceiling_and_manual_verification(self):
         worker.check_allowance(self.c)
