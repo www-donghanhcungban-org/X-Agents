@@ -1,9 +1,10 @@
 """Single-account OCI signup assistant. Local desktop, not Docker.
 Install: pip install playwright python-dotenv; python -m playwright install chromium
 Run: python registration.py --init; edit ~/.config/oci-auto-vps/.env.registration; python registration.py
-Browser profile is private; do not share or commit it. No payment secrets.
+Each run uses a fresh, non-persistent Chromium context. No payment secrets.
 """
 import argparse
+from contextlib import contextmanager
 import csv
 import os
 import pathlib
@@ -195,6 +196,20 @@ def fill_page(page, c):
     return filled, review
 
 
+@contextmanager
+def private_session(playwright, *, headless=False):
+    """Never load a user profile or export browser storage."""
+    browser = playwright.chromium.launch(headless=headless)
+    try:
+        context = browser.new_context(accept_downloads=False)
+        try:
+            yield context
+        finally:
+            context.close()
+    finally:
+        browser.close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--env', default=str(PRIVATE / '.env.registration'))
@@ -224,11 +239,7 @@ def main():
         print('Configuration validated; no signup attempted.')
         return
     from playwright.sync_api import sync_playwright
-    # An isolated, private profile retains only local browser state. No tracing/recording.
-    profile = PRIVATE / 'browser-profile'
     PRIVATE.mkdir(parents=True, mode=0o700, exist_ok=True)
-    profile.mkdir(mode=0o700, exist_ok=True)
-    if os.name == 'posix': profile.chmod(0o700)
     lock_path = PRIVATE / 'registration.lock'
     lock = os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), 'a+')
     try:
@@ -237,10 +248,10 @@ def main():
         lock.close()
         raise SystemExit('Another registration assistant is running')
     with lock, sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(str(profile), headless=False)
-        try:
-            page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            if page.url == 'about:blank': page.goto(SIGNUP, wait_until='domcontentloaded')
+        with private_session(p) as ctx:
+            print('Private session. Keep this window open until verification is complete.')
+            page = ctx.new_page()
+            page.goto(SIGNUP, wait_until='domcontentloaded')
             print('Review country and home region in the official form: ' + c['HOME_REGION'])
             print('Enter = fill visible empty ordinary fields; q = close. Complete all submissions and verification yourself.')
             deadline = time.monotonic() + 900
@@ -285,8 +296,6 @@ def main():
                     print('Review:', '; '.join(review) or 'Check form visually; finish verification manually')
                 except Exception:
                     print('Form changed or unavailable; review in browser. No retry or submission performed.')
-        finally:
-            ctx.close()
 
 
 class LocalTests(unittest.TestCase):

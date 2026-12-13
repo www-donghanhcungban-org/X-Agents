@@ -13,6 +13,16 @@ jobs:
       - run: python -m compileall -q worker.py dashboard.py notify.py discovery.py monitor.py registration.py
       - run: python -m unittest -v
       - run: python registration.py --self-test
+  private-session:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright
+      - run: python -m playwright install --with-deps --only-shell chromium
+      - run: TEST_CHROMIUM=1 python -m unittest -v test_private_session
   docker:
     runs-on: ubuntu-latest
     steps:
