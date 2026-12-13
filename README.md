@@ -43,6 +43,12 @@ Dashboard mục 5 hiển thị kết quả. Giới hạn (cũng hiện trong k�
 - Là ảnh chụp, không bảo đảm khởi chạy thành công; không thay thế `allowance.py` (hạn mức miễn phí còn lại).
 - Cần quyền tạo capacity report (ví dụ `manage compute-capacity-reports` ở cấp tenancy, theo ví dụ trong tài liệu Oracle về PostgreSQL; hãy xác nhận trong IAM). Thiếu quyền sẽ hiện ở mục "Lỗi".
 
+## Đăng nhập một chạm và điền form giúp / One-click login and autofill
+
+- **Đường dẫn đăng nhập:** khi không đặt `DASHBOARD_TOKEN`, `dashboard.py` tạo token ngẫu nhiên và in ra `http://127.0.0.1:8080/#token=...`. Token nằm trong phần `#` nên không bao giờ gửi tới server; trang tự nhận rồi xóa khỏi thanh địa chỉ (chỉ giữ trong tab hiện tại). Không cần dán token.
+- **Tab "Thông tin":** nhập hồ sơ một lần, bấm "Lưu hồ sơ" rồi "Mở trình duyệt & điền giúp"; Chromium mở trang đăng ký chính thức của Oracle và `registration.py --auto-fill` điền các ô văn bản thông thường. Chính chủ tự nhập mật khẩu, thẻ, OTP, CAPTCHA, chấp thuận điều khoản và bấm gửi. Trợ lý không bấm gửi, không động vào ô thanh toán, và dừng nếu rời trang Oracle. Chỉ dùng được khi dashboard chạy trên máy có màn hình (không Docker); cần `pip install playwright python-dotenv && python -m playwright install chromium`. Chưa thử trên trang đăng ký Oracle thật.
+- **Lưu trữ và xóa:** hồ sơ đang dùng (`.env.registration`) và lịch sử (`registration-history.json`, tối đa 10 lần lưu gần nhất, nội dung giống hệt nhau chỉ giữ một mục) nằm trong `~/.config/oci-auto-vps/` với quyền 0600 (thư mục 0700), chỉ trên máy bạn. Mỗi mục lịch sử có nút "Điền lại" và "Xóa"; có nút "Xóa toàn bộ lịch sử" và "Xóa hồ sơ đang dùng". Xác nhận "tôi là chủ tài khoản" không được lưu và phải tick lại mỗi lần. Hồ sơ chứa thông tin cá nhân thật: dùng máy riêng của bạn, không đồng bộ thư mục đó lên đám mây.
+
 ## Docker (Linux)
 Create data and oci directories, copy config.example.json to data/config.json, copy .env.example to .env and set a strong unique DASHBOARD_TOKEN (openssl rand -hex 32). Place the authorized OCI config and API key in oci/; set key_file in that config to /home/app/.oci/your-key.pem and place the SSH public key in data/ with ssh_public_key_file set to /data/your-key.pub. Grant UID 10001 only the access it needs; never publish those files.
 Run docker compose up --build -d and open http://127.0.0.1:8080. For remote access use SSH port forwarding, not a public dashboard port. Start/Stop requires token. No unattended auto-start after a container restart; inspect state first.

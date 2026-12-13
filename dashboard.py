@@ -1,9 +1,11 @@
 """Local-only dashboard. One process, one provisioning job."""
-import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
+import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html, importlib.util, hashlib, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 from worker import validate
 import modes, payment, capacity
+try: import registration  # absent in the Docker image: signup assistant needs a desktop browser
+except ImportError: registration=None
 
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
 ROOT.mkdir(parents=True,exist_ok=True)
@@ -42,6 +44,84 @@ def check_allowance():
     if r.returncode!=0: raise ValueError((r.stdout+r.stderr).strip()[-1500:] or "Allowance check failed")
     return json.loads(r.stdout)
 
+REG_ENV=(registration.PRIVATE/".env.registration") if registration else None
+REG_HISTORY=(registration.PRIVATE/"registration-history.json") if registration else None
+HISTORY_MAX=10
+REG_PROC=None
+REG_FIELDS=("FIRST_NAME","LAST_NAME","EMAIL","PHONE","ADDRESS1","ADDRESS2","WARD","CITY","STATE","POSTAL_CODE","ACCOUNT_NAME","HOME_REGION")
+
+def reg_text(v):
+    v=str(v or "").strip()
+    if len(v)>200 or any(ord(c)<32 or ord(c)==127 for c in v): raise ValueError("Giá trị nhập không hợp lệ (quá dài hoặc có ký tự điều khiển)")
+    return v
+
+def reg_quote(v): return '"'+v.replace("\\","\\\\").replace('"','\\"')+'"'
+
+def private_write(path,text):
+    """Atomic write, directory 0700 and file 0600 (owner-only), for personal data."""
+    path.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
+    tmp=path.with_name(path.name+".tmp")
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    if hasattr(os,"fchmod"): os.fchmod(fd,0o600)
+    with os.fdopen(fd,"w") as f: f.write(text)
+    os.replace(tmp,path)
+
+def history_load():
+    try: rows=json.loads(REG_HISTORY.read_text())
+    except (AttributeError,OSError,ValueError): return []
+    return [r for r in rows if isinstance(r,dict) and isinstance(r.get("fields"),dict) and isinstance(r.get("id"),str)] if isinstance(rows,list) else []
+
+def history_add(fields):
+    """Newest first; identical content is kept once (timestamp refreshed); capped at HISTORY_MAX."""
+    rid=hashlib.sha256(json.dumps(fields,sort_keys=True).encode()).hexdigest()[:12]
+    rows=[r for r in history_load() if r["id"]!=rid]
+    rows.insert(0,{"id":rid,"saved_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"fields":fields})
+    private_write(REG_HISTORY,json.dumps(rows[:HISTORY_MAX],ensure_ascii=False,indent=1))
+
+def history_delete(rid):
+    if REG_HISTORY is None: return
+    if rid=="all": REG_HISTORY.unlink(missing_ok=True); return
+    rows=history_load()
+    if not any(r["id"]==rid for r in rows): raise ValueError("Không tìm thấy mục lịch sử")
+    rest=[r for r in rows if r["id"]!=rid]
+    if rest: private_write(REG_HISTORY,json.dumps(rest,ensure_ascii=False,indent=1))
+    else: REG_HISTORY.unlink(missing_ok=True)
+
+def reg_save(data):
+    """Validate with the assistant's own rules, then store the owner's profile locally (0600)."""
+    if registration is None: raise ValueError("Trợ lý điền form chỉ có khi chạy dashboard trên máy cá nhân, không dùng Docker")
+    if data.get("owner_confirmed") is not True: raise ValueError("Cần xác nhận bạn là chủ tài khoản và đủ điều kiện")
+    env={"OCI_REG_"+k:reg_text(data.get(k.lower())) for k in REG_FIELDS}
+    env.update(OCI_REG_COUNTRY="Vietnam",OCI_REG_OWNER_CONFIRMED="true")
+    registration.prepare(env)
+    private_write(REG_ENV,"# Written by the local dashboard for the owner. Never include PAN/CVV/OTP/password.\n"+"".join("%s=%s\n"%(k,reg_quote(v)) for k,v in env.items()))
+    history_add({k.lower():env["OCI_REG_"+k] for k in REG_FIELDS})
+
+def reg_info():
+    why=None
+    if registration is None or os.path.exists("/.dockerenv"): why="Chỉ dùng được khi dashboard chạy trên máy cá nhân (không phải Docker)."
+    elif sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")): why="Không thấy màn hình đồ họa (DISPLAY/WAYLAND_DISPLAY)."
+    else:
+        missing=[m for m in ("playwright","dotenv") if importlib.util.find_spec(m) is None]
+        if missing: why="Thiếu thư viện: pip install playwright python-dotenv && python -m playwright install chromium"
+    stage=None
+    try: stage=json.loads(registration.STATE.read_text()).get("observed_stage")
+    except (AttributeError,OSError,ValueError): pass
+    return {"saved":bool(REG_ENV and REG_ENV.exists()),"can_launch":why is None,"reason":why,"running":bool(REG_PROC and REG_PROC.poll() is None),"stage":stage}
+
+def reg_launch():
+    global REG_PROC
+    with LOCK:
+        info=reg_info()
+        if not info["can_launch"]: raise ValueError(info["reason"])
+        if not info["saved"]: raise ValueError("Chưa lưu hồ sơ")
+        if info["running"]: raise ValueError("Trợ lý đang chạy: dùng cửa sổ Chromium đã mở")
+        with (ROOT/"registration.log").open("a") as log:
+            REG_PROC=subprocess.Popen([sys.executable,"-u",str(SCRIPT.with_name("registration.py")),"--auto-fill","--env",str(REG_ENV)],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+
+def reg_delete():
+    if REG_ENV: REG_ENV.unlink(missing_ok=True)
+
 def stop():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: PROCESS.terminate()
@@ -61,6 +141,8 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path=="/": return self.send(200,PAGE,"text/html")
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
+        if path=="/api/registration/history": return self.send(200,json.dumps({"entries":history_load()},ensure_ascii=False))
+        if path=="/api/registration": return self.send(200,json.dumps(reg_info()))
         if path=="/api/capacity": return self.send(200,json.dumps(capacity.load_stats(ROOT)))
         if path=="/api/card":
             q=parse_qs(urlsplit(self.path).query)
@@ -74,6 +156,15 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
         u=urlsplit(self.path); q=parse_qs(u.query)
         try:
+            if u.path=="/api/registration/profile":
+                n=int(self.headers.get("Content-Length") or 0)
+                if n>16384: raise ValueError("Dữ liệu quá lớn")
+                data=json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(data,dict): raise ValueError("Dữ liệu không hợp lệ")
+                reg_save(data); return self.send(200,'{"ok":true}')
+            if u.path=="/api/registration/launch": reg_launch(); return self.send(200,'{"ok":true}')
+            if u.path=="/api/registration/history/delete": history_delete((q.get("id") or [""])[0]); return self.send(200,'{"ok":true}')
+            if u.path=="/api/registration/delete": reg_delete(); return self.send(200,'{"ok":true}')
             if u.path=="/api/start": start()
             elif u.path=="/api/stop": stop()
             elif u.path=="/api/mode": modes.select(ROOT,(q.get("mode") or [""])[0])
@@ -84,5 +175,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,OSError,KeyError,subprocess.SubprocessError) as e: self.send(400,json.dumps({"error":str(e)}))
 
 if __name__=="__main__":
-    if not os.environ.get("DASHBOARD_TOKEN"): print("Local dashboard token:",TOKEN,flush=True)
-    ThreadingHTTPServer((os.environ.get("DASHBOARD_BIND","127.0.0.1"),int(os.environ.get("DASHBOARD_PORT","8080"))),Handler).serve_forever()
+    PORT=int(os.environ.get("DASHBOARD_PORT","8080"))
+    if not os.environ.get("DASHBOARD_TOKEN"):
+        print("Local dashboard token:",TOKEN,flush=True)
+        print("Open (token is in the # fragment, never sent to the server): http://127.0.0.1:%d/#token=%s"%(PORT,TOKEN),flush=True)
+    ThreadingHTTPServer((os.environ.get("DASHBOARD_BIND","127.0.0.1"),PORT),Handler).serve_forever()

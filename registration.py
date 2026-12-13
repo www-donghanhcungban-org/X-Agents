@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import stat
+import sys
 import unittest
 import json
 import time
@@ -254,6 +255,9 @@ def main():
                     else:
                         time.sleep(2)
                 if not args.auto_fill:
+                    if not sys.stdin.isatty():  # started by the dashboard: no terminal to prompt
+                        print('Automatic fill ended; the browser stays open. Close it when finished.', flush=True)
+                        break
                     if input('After navigating to the next step, press Enter (or q): ').strip().lower() == 'q': break
                 pages = [x for x in ctx.pages if trusted(x.url)]
                 if len(pages) != 1:
@@ -285,6 +289,8 @@ def main():
                     print('Review:', '; '.join(review) or 'Check form visually; finish verification manually')
                 except Exception:
                     print('Form changed or unavailable; review in browser. No retry or submission performed.')
+            if not sys.stdin.isatty():  # keep the owner's window open until they close it
+                while any(not x.is_closed() for x in ctx.pages): time.sleep(2)
         finally:
             ctx.close()
 
