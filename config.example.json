@@ -1,4 +1,5 @@
 {
+  "mode": "free_tier",
   "profile": "DEFAULT",
   "compartment_id": "REPLACE",
   "availability_domain": "REPLACE",
@@ -12,6 +13,7 @@
   "verified_free_ocpu_hours": 0,
   "verified_free_ram_hours": 0,
   "verified_free_storage_gb": 0,
+  "confirmed_free_tier": false,
   "confirmed_payg_and_zero_cost": false,
   "retry_seconds": 300,
   "max_attempts": 20,

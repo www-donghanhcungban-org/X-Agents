@@ -6,3 +6,6 @@ oci
 *.key
 config.json
 state.json
+progress.json
+capacity.jsonl
+capacity.lock
