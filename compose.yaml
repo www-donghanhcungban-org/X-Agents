@@ -1,0 +1,12 @@
+services:
+  dashboard:
+    build: .
+    ports:
+      - '127.0.0.1:8080:8080'
+    env_file: .env
+    volumes:
+      - ./data:/data
+      - ./oci:/home/app/.oci:ro
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true

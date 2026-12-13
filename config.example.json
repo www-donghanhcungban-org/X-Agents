@@ -14,5 +14,6 @@
   "verified_free_storage_gb": 0,
   "confirmed_payg_and_zero_cost": false,
   "retry_seconds": 300,
-  "max_attempts": 20
+  "max_attempts": 20,
+  "verified_at_utc": ""
 }

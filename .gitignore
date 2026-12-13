@@ -7,3 +7,7 @@ worker.lock
 .env
 __pycache__/
 .venv/
+
+data/
+oci/
+worker.log

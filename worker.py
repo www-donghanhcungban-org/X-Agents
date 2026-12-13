@@ -1,4 +1,5 @@
-import argparse, json, pathlib, time, random, uuid, fcntl
+import argparse, json, pathlib, time, random, uuid, fcntl, hashlib, datetime
+from notify import notify
 
 
 def save(path, state):
@@ -23,6 +24,9 @@ def main():
     if c.get('confirmed_payg_and_zero_cost') is not True:
         raise SystemExit('Manual PAYG and cost verification required')
     import oci
+    if not c.get('verified_at_utc'): raise SystemExit('Record current allowance verification timestamp')
+    age=(datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(c['verified_at_utc'])).total_seconds()
+    if not 0 <= age <= 86400: raise SystemExit('Allowance verification expired')
     cfg=oci.config.from_file(profile_name=c.get('profile','DEFAULT'))
     identity=oci.identity.IdentityClient(cfg)
     regions=identity.list_region_subscriptions(cfg['tenancy']).data
@@ -34,9 +38,13 @@ def main():
     if subnet.prohibit_public_ip_on_vnic: raise SystemExit('Subnet prohibits public IP')
     path=pathlib.Path('state.json'); lock=open('worker.lock','a'); fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     s=json.loads(path.read_text()) if path.exists() else {'token':str(uuid.uuid4()),'attempts':0,'status':'ready'}
+    fingerprint=hashlib.sha256(json.dumps(c,sort_keys=True).encode()).hexdigest()
+    if s.get('fingerprint',fingerprint)!=fingerprint: raise SystemExit('Configuration changed; reconcile previous job first')
+    s['fingerprint']=fingerprint
     if s['status'] in ('submitted','uncertain','stopped'): print(s); return
     save(path,s)
     for _ in range(s['attempts'],c['max_attempts']):
+        if (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(c['verified_at_utc'])).total_seconds()>86400: raise SystemExit('Allowance verification expired during retry')
         instances=oci.pagination.list_call_get_all_results(client.list_instances,c['compartment_id']).data
         if any(i.lifecycle_state not in ('TERMINATED','TERMINATING') and (i.display_name==c['name'] or (i.freeform_tags or {}).get('oci-auto-vps')==s['token']) for i in instances):
             s['status']='stopped'; save(path,s); print('Matching instance exists; stopped'); return
@@ -50,7 +58,7 @@ def main():
                 if s['attempts'] < c['max_attempts']: time.sleep(min(3600,c['retry_seconds']*2**min(s['attempts']-1,4))+random.uniform(0,30))
                 continue
             raise
-        s.update(status='submitted',instance_id=result.id); save(path,s); print(json.dumps(s)); return
+        s.update(status='submitted',instance_id=result.id); save(path,s); print(json.dumps(s)); notify('OCI launch accepted: '+result.id+'; verify Running and SSH in Console'); return
     s['status']='stopped'; save(path,s)
 
 if __name__=='__main__': main()
