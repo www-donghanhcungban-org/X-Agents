@@ -211,13 +211,18 @@ def stats(samples, now=None, window_days=7, min_samples=12):
 
 
 def cycle(data_dir, c, sdk=None, now=None):
-    samples = probe(c.get('profile', 'DEFAULT'), c, sdk=sdk, now=now)
-    record(pathlib.Path(data_dir) / 'capacity.jsonl', samples, now=now)
+    samples = []
+    for cpu, ram, filename in ((2, 12, 'capacity.jsonl'), (4, 24, 'capacity-4-24.jsonl')):
+        rows = probe(c.get('profile', 'DEFAULT'), dict(c, ocpus=cpu, memory_gb=ram), sdk=sdk, now=now)
+        record(pathlib.Path(data_dir) / filename, rows, now=now)
+        samples.extend(rows)
     return samples
 
 
-def load_stats(data_dir, **kw):
-    return stats(load(pathlib.Path(data_dir) / 'capacity.jsonl'), **kw)
+def load_stats(data_dir, shape='2-12', **kw):
+    files = {'2-12': 'capacity.jsonl', '4-24': 'capacity-4-24.jsonl'}
+    if shape not in files: raise ValueError('Unknown shape')
+    return stats(load(pathlib.Path(data_dir) / files[shape]), **kw)
 
 
 def watch(config, data_dir, interval, sleep=time.sleep, max_cycles=None):
