@@ -51,6 +51,7 @@ def start():
 def check_allowance():
     """Read-only OCI check; writes the computed remaining allowance into config.json."""
     with LOCK:
+        if PROCESS and PROCESS.poll() is None: raise ValueError("Pause the worker before refreshing the allowance")
         r=subprocess.run([sys.executable,str(SCRIPT.with_name("allowance.py")),"--config","config.json","--write-config"],cwd=ROOT,capture_output=True,text=True,timeout=180)
     if r.returncode!=0: raise ValueError((r.stdout+r.stderr).strip()[-1500:] or "Allowance check failed")
     return json.loads(r.stdout)
@@ -58,6 +59,15 @@ def check_allowance():
 def stop():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: PROCESS.terminate()
+
+def reconcile():
+    """Read OCI and adopt one matching tagged instance; never launch."""
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None: raise ValueError("Stop the worker before reconciliation")
+        r = subprocess.run([sys.executable, str(SCRIPT), '--reconcile'], cwd=ROOT,
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode: raise ValueError('Reconciliation failed; check worker configuration and OCI access')
+        return json.loads(r.stdout)
 
 PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text()
 
@@ -97,6 +107,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps({"stage": stage}))
             if u.path=="/api/start": start()
             elif u.path=="/api/stop": stop()
+            elif u.path=="/api/reconcile": return self.send(200,json.dumps(reconcile()))
             elif u.path=="/api/mode": modes.select(ROOT,(q.get("mode") or [""])[0])
             elif u.path=="/api/step": modes.complete_manual(ROOT,(q.get("id") or [""])[0])
             elif u.path=="/api/allowance": return self.send(200,json.dumps(check_allowance()))

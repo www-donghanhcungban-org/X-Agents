@@ -1,4 +1,4 @@
-"""Single-host, fail-closed provisioning for an explicitly verified paid tenancy."""
+"""Single-host, fail-closed provisioning for a verified OCI tenancy."""
 import modes
 import argparse
 import base64
@@ -182,7 +182,7 @@ def load_state(path, binding):
         raise ValueError("Legacy or invalid state: reconcile in OCI Console; do not blindly delete it")
     if s.get("fingerprint") != binding:
         raise ValueError("Launch identity changed; reconcile previous job first")
-    if (s.get("status") not in TERMINAL | {"ready"} or type(s.get("attempts")) is not int
+    if (s.get("status") not in TERMINAL | {"ready", "waiting", "paused"} or type(s.get("attempts")) is not int
             or not 0 <= s["attempts"] <= 100):
         raise ValueError("Invalid job state; reconcile in OCI Console")
     try:
@@ -196,6 +196,8 @@ def load_state(path, binding):
             raise ValueError("Invalid attempt count")
     if s["status"] == "submitted" and not isinstance(s.get("instance_id"), str):
         raise ValueError("Submitted state missing instance ID")
+    if s.get("next_attempt_at_utc") is not None:
+        timestamp(s["next_attempt_at_utc"])
     return s
 
 
@@ -258,11 +260,24 @@ def is_retryable(error):
         error.status == 500 and "out of host capacity" in (error.message or "").lower())
 
 
-def run_job(oci, c, s, path, client, details, cfg):
+def run_job(oci, c, s, path, client, details, cfg, gate=None):
     if s["status"] in TERMINAL:
         return
+    if s.get("next_attempt_at_utc"):
+        delay = (timestamp(s["next_attempt_at_utc"]) - utcnow()).total_seconds()
+        if delay > 0:
+            time.sleep(delay)
     for _ in range(s["attempts"], c["max_attempts"]):
-        check_allowance(c)
+        try:
+            check_allowance(c)
+            if gate:
+                gate()
+            if s.get("first_attempt_at_utc"):
+                require_fresh(s["first_attempt_at_utc"])
+        except ValueError:
+            s.update(status="paused", pause_reason="verification_or_token_expired")
+            save(path, s)
+            raise
         tagged, named = matching_instances(oci, client, c, s)
         if tagged or named:
             s["status"] = "stopped"
@@ -271,13 +286,22 @@ def run_job(oci, c, s, path, client, details, cfg):
             return
         verify_plan(oci, cfg, path.parent, c)
         # A slow read-only request must not let stale approval pass the launch gate.
-        check_allowance(c)
-        if s.get("first_attempt_at_utc"):
-            require_fresh(s["first_attempt_at_utc"])
-        else:
+        try:
+            check_allowance(c)
+            if gate:
+                gate()
+            if s.get("first_attempt_at_utc"):
+                require_fresh(s["first_attempt_at_utc"])
+        except ValueError:
+            s.update(status="paused", pause_reason="verification_or_token_expired")
+            save(path, s)
+            raise
+        if not s.get("first_attempt_at_utc"):
             s["first_attempt_at_utc"] = utcnow().isoformat()
         s["attempts"] += 1
         s["status"] = "uncertain"
+        s.pop("next_attempt_at_utc", None)
+        s.pop("pause_reason", None)
         save(path, s)
         try:
             result = client.launch_instance(
@@ -286,18 +310,20 @@ def run_job(oci, c, s, path, client, details, cfg):
         except oci.exceptions.ServiceError as error:
             if not is_retryable(error):
                 raise
-            s["status"] = "ready"
-            save(path, s)
-            print("Retryable capacity/rate limit:", s["attempts"], flush=True)
             if s["attempts"] < c["max_attempts"]:
                 delay = min(3600, c["retry_seconds"] * 2 ** min(s["attempts"] - 1, 4)
                             + random.uniform(0, 30))
+                s.update(status="waiting", last_error="rate_limit" if error.status == 429 else "out_of_capacity",
+                         next_attempt_at_utc=(utcnow() + datetime.timedelta(seconds=delay)).isoformat())
+                save(path, s)
+                print("Retryable capacity/rate limit:", s["attempts"], flush=True)
                 time.sleep(delay)
             continue
         s.update(status="submitted", instance_id=result.id)
         save(path, s)
         return
     s["status"] = "stopped"
+    s["pause_reason"] = "attempt_limit"
     save(path, s)
 
 
@@ -371,7 +397,7 @@ def main():
             create_vnic_details=oci.core.models.CreateVnicDetails(
                 subnet_id=c["subnet_id"], assign_public_ip=True),
             metadata={"ssh_authorized_keys": public_key}, freeform_tags={TAG: s["token"]})
-        run_job(oci, c, s, path, client, details, cfg)
+        run_job(oci, c, s, path, client, details, cfg, gate=lambda: modes.gate(root, c))
         print(json.dumps(summary(s)), flush=True)
         if s["status"] == "submitted":
             notify("OCI launch accepted; monitoring instance")

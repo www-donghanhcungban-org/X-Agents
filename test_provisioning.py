@@ -144,6 +144,35 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(self.s["status"], "submitted")
         sleep.assert_called_once()
 
+    def test_wait_is_durable_and_restart_honors_schedule(self):
+        self.client.launch_instance.side_effect = ServiceError(500, 'Out of host capacity')
+        with patch('worker.time.sleep', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError): self.run_job()
+        saved = worker.load_state(self.path, 'binding')
+        self.assertEqual(saved['status'], 'waiting')
+        self.assertEqual(saved['last_error'], 'out_of_capacity')
+        self.assertGreater(worker.timestamp(saved['next_attempt_at_utc']), worker.utcnow())
+        self.client.launch_instance.reset_mock()
+        with patch('worker.time.sleep', side_effect=InterruptedError) as sleep:
+            with self.assertRaises(InterruptedError):
+                worker.run_job(self.oci, self.c, saved, self.path, self.client, self.details, {})
+        self.assertGreater(sleep.call_args.args[0], 0)
+        self.client.launch_instance.assert_not_called()
+
+    def test_expired_checklist_pauses_before_launch(self):
+        gate = Mock(side_effect=ValueError('expired'))
+        with self.assertRaises(ValueError):
+            worker.run_job(self.oci, self.c, self.s, self.path, self.client, self.details, {}, gate=gate)
+        self.assertEqual(worker.load_state(self.path, 'binding')['status'], 'paused')
+        self.client.launch_instance.assert_not_called()
+
+    def test_checklist_rechecked_after_slow_account_check(self):
+        gate = Mock(side_effect=[None, ValueError('expired')])
+        with self.assertRaises(ValueError):
+            worker.run_job(self.oci, self.c, self.s, self.path, self.client, self.details, {}, gate=gate)
+        self.assertEqual(worker.load_state(self.path, 'binding')['status'], 'paused')
+        self.client.launch_instance.assert_not_called()
+
     def test_other_service_error_blocks(self):
         self.client.launch_instance.side_effect = ServiceError(500, "Internal error")
         with self.assertRaises(ServiceError):

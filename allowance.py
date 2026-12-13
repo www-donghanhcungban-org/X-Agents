@@ -58,7 +58,8 @@ def run(config_path, root='.', write_config=False, collector=collect):
     p = modes.load(root)
     if not p['mode']: raise ValueError('Select a mode first')
     if c.get('mode', 'payg') != p['mode']: raise ValueError('config.json mode does not match selected mode')
-    if modes._pending(p) != 'allowance': raise ValueError('Complete earlier steps first: ' + str(modes._pending(p) or 'already checked'))
+    pending = modes._pending(p)
+    if pending not in ('allowance', None): raise ValueError('Complete earlier steps first: ' + str(pending))
     modes.check_shape(c)
     result = evaluate(collector(c.get('profile', 'DEFAULT')), c)
     if not result['ok']: return result
@@ -66,7 +67,10 @@ def run(config_path, root='.', write_config=False, collector=collect):
         c.update(result['config_values']); c['verified_at_utc'] = modes.now().isoformat()
         validate(c)
         tmp = cpath.with_suffix('.tmp'); tmp.write_text(json.dumps(c, indent=2)); tmp.replace(cpath)
-    modes.complete_auto(root, 'allowance')
+    if pending == 'allowance':
+        modes.complete_auto(root, 'allowance')
+    else:
+        modes.refresh_allowance(root)
     return result
 
 
