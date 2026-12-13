@@ -1,5 +1,6 @@
-import argparse, json, pathlib, time, random, uuid, fcntl, hashlib, datetime
+import argparse, json, pathlib, time, random, uuid, fcntl, hashlib, datetime, math
 from notify import notify
+from monitor import wait
 
 
 def save(path, state):
@@ -8,6 +9,9 @@ def save(path, state):
 
 
 def validate(c):
+    keys=('ocpus','memory_gb','boot_gb','verified_free_ocpu_hours','verified_free_ram_hours','verified_free_storage_gb','retry_seconds','max_attempts')
+    if any(type(c[k]) not in (int,float) or not math.isfinite(c[k]) for k in keys): raise ValueError('Invalid numeric input')
+    if type(c['max_attempts']) is not int or type(c['boot_gb']) is not int: raise ValueError('Expected integer attempts and storage')
     if c['ocpus'] <= 0 or c['memory_gb'] <= 0 or not 50 <= c['boot_gb'] <= 200:
         raise ValueError('Invalid shape')
     if c['ocpus'] * 744 > c['verified_free_ocpu_hours'] or c['memory_gb'] * 744 > c['verified_free_ram_hours'] or c['boot_gb'] > c['verified_free_storage_gb']:
@@ -58,7 +62,16 @@ def main():
                 if s['attempts'] < c['max_attempts']: time.sleep(min(3600,c['retry_seconds']*2**min(s['attempts']-1,4))+random.uniform(0,30))
                 continue
             raise
-        s.update(status='submitted',instance_id=result.id); save(path,s); print(json.dumps(s)); notify('OCI launch accepted: '+result.id+'; verify Running and SSH in Console'); return
+        s.update(status='submitted',instance_id=result.id); save(path,s); print(json.dumps(s),flush=True)
+        notify('OCI launch accepted; monitoring instance')
+        try:
+            observed=wait(c.get('profile','DEFAULT'),c['compartment_id'],result.id)
+            s['observed']=observed; save(path,s)
+            if observed['status']=='RUNNING' and observed['public_ips']:
+                notify('OCI VPS Running with public IP: '+', '.join(observed['public_ips'])+'; SSH not yet verified')
+        except Exception:
+            print('Read-only monitor failed; inspect with monitor.py',flush=True)
+        return
     s['status']='stopped'; save(path,s)
 
 if __name__=='__main__': main()

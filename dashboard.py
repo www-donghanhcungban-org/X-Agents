@@ -7,6 +7,7 @@ from worker import validate
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
 ROOT.mkdir(parents=True,exist_ok=True)
 TOKEN=os.environ.get("DASHBOARD_TOKEN") or secrets.token_urlsafe(32)
+if len(TOKEN)<32 or TOKEN.startswith("replace-"): raise SystemExit("Set a unique dashboard token of at least 32 characters")
 LOCK=threading.Lock()
 PROCESS=None
 SCRIPT=pathlib.Path(__file__).with_name("worker.py").resolve()
