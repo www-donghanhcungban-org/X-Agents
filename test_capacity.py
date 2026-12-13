@@ -119,6 +119,22 @@ class RegionTests(unittest.TestCase):
         self.assertTrue(old['stale'])
         self.assertTrue(all(r['slots'] is None for r in old['regions']))
 
+    def test_instance_auth_has_no_profile_dependency(self):
+        from unittest.mock import Mock
+        sdk = fake_sdk(ProbeTests.regions[:1], ProbeTests.ads, {('r-home','AD-1'):'AVAILABLE'})
+        sdk.auth = Mock()
+        signer = sdk.auth.signers.InstancePrincipalsSecurityTokenSigner.return_value
+        signer.tenancy_id, signer.region = 'tenant', 'r-home'
+        sdk.config.from_file = Mock(side_effect=AssertionError())
+        identity = sdk.identity.IdentityClient
+        sdk.identity.IdentityClient = Mock(side_effect=lambda cfg, signer: identity(cfg))
+        sdk.limits = Mock()
+        sdk.limits.LimitsClient.return_value.get_resource_availability.return_value.data.available = 24
+        data = capacity.probe('DEFAULT', dict(C, capacity_auth='instance_principal'), sdk=sdk)
+        self.assertEqual(data[0]['ocpu_left'], 24)
+        self.assertIs(sdk.limits.LimitsClient.call_args.kwargs['signer'], signer)
+        sdk.config.from_file.assert_not_called()
+
     def test_limits_and_scope(self):
         from unittest.mock import Mock
         sdk = fake_sdk(ProbeTests.regions[:1], ProbeTests.ads, {('r-home','AD-1'):'AVAILABLE'})
