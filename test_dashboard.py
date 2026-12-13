@@ -92,6 +92,13 @@ class DashboardTests(unittest.TestCase):
         finally:
             (root / "config.json").unlink()
 
+    def test_card_endpoint(self):
+        s, j = self.req_json("GET", "/api/card?kind=credit")
+        self.assertEqual((s, j["verdict"]), (200, "ok"))
+        self.assertEqual(self.req_json("GET", "/api/card?kind=debit&pin=1")[1]["verdict"], "avoid")
+        self.assertEqual(self.req("GET", "/api/card?kind=nope")[0], 400)
+        self.assertEqual(self.req("GET", "/api/card?kind=credit", token=None)[0], 401)
+
     def test_mode_api_requires_token(self):
         self.assertEqual(self.req("GET", "/api/mode", token=None)[0], 401)
         self.assertEqual(self.req("POST", "/api/allowance", token=None)[0], 401)

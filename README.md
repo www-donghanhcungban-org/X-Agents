@@ -17,6 +17,15 @@ Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free
 - Máy Always Free nhàn rỗi (7 ngày: CPU p95, mạng và RAM A1 đều dưới 20%) có thể bị Oracle thu hồi. Chưa tìm thấy tài liệu chính thức nói PAYG được miễn trừ; đừng giả định. PAYG cũng không đảm bảo có capacity.
 - Nâng PAYG: Console → Billing → Upgrade and Manage Payment; thẻ có thể bị ủy quyền tạm một khoản và mất 1–2 ngày để hoàn tất. Các con số hạn mức có thể thay đổi, hãy đọc lại trang Oracle trước khi chạy.
 
+## Chuẩn bị thẻ / Card readiness
+
+Dashboard (mục 2) có "Kiểm tra loại thẻ" (`GET /api/card?kind=credit|debit|prepaid|virtual|disposable&pin=0|1`); chỉ nhận loại thẻ, không bao giờ nhận số thẻ, CVV hay OTP. Mỗi nhận định được gắn mức nguồn:
+
+- **Oracle docs** ([ký kết Free Tier](https://docs.oracle.com/en-us/iaas/Content/GSG/Tasks/signingup_topic-Sign_Up_for_Free_Oracle_Cloud_Promotion.htm), [Account Upgrades](https://docs.oracle.com/en-us/iaas/Content/Billing/Tasks/changingpaymentmethod.htm)): debit dùng được nếu có logo Visa/Mastercard/... và không yêu cầu PIN; tạm giữ (ủy quyền) 1 USD khi đăng ký và 100 USD khi nâng PAYG, không phải phí; Oracle đảo ngay, ngân hàng quyết định khi nào hoàn tiền khả dụng; một email chỉ tạo một tài khoản.
+- **Chưa có trong tài liệu đã đọc:** thẻ ảo, thẻ dùng một lần và thẻ trả trước bị từ chối (chỉ có báo cáo ngoài và hướng dẫn Oracle Learn qua kết quả tìm kiếm). Công cụ khuyên tránh nhưng ghi rõ mức nguồn.
+- **Gợi ý thực tế, không phải của Oracle:** số dư khả dụng tối thiểu ≈ 100.000đ (đăng ký) và ≈ 3.000.000đ (nâng PAYG); bật thanh toán quốc tế; kiểm tra hạn mức giao dịch; dùng thẻ vật lý chính chủ, ưu tiên thẻ tín dụng.
+- Không có bảng xếp hạng ngân hàng: không tìm thấy nguồn công khai đáng tin cậy về tỷ lệ từ chối theo ngân hàng, nên công cụ không đưa ra. Dự án cũng không thu thập thống kê về ngân hàng/loại thẻ, dữ liệu chỉ ở máy bạn. Trang Oracle FAQ không đọc được (HTTP 403) và Việt Nam không được nhắc trong các trang đã đọc; kiểm tra lại trên trang đăng ký chính thức.
+
 ## Docker (Linux)
 Create data and oci directories, copy config.example.json to data/config.json, copy .env.example to .env and set a strong unique DASHBOARD_TOKEN (openssl rand -hex 32). Place the authorized OCI config and API key in oci/; set key_file in that config to /home/app/.oci/your-key.pem and place the SSH public key in data/ with ssh_public_key_file set to /data/your-key.pub. Grant UID 10001 only the access it needs; never publish those files.
 Run docker compose up --build -d and open http://127.0.0.1:8080. For remote access use SSH port forwarding, not a public dashboard port. Start/Stop requires token. No unattended auto-start after a container restart; inspect state first.
