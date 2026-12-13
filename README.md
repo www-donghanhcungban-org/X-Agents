@@ -1,5 +1,5 @@
 # OCI Auto VPS — v0.4 development preview
-Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
+Local Vietnamese dashboard, guided Oracle signup, private profile history, Free Tier and PAYG preparation, A1 provisioning, Docker Compose and optional SMTP/Telegram notifications.
 
 ## Trợ lý đăng ký trên máy cá nhân
 
@@ -41,7 +41,7 @@ Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free
 - **Bước thủ công** (đăng ký, xác minh, nâng PAYG) do chính chủ làm trên Oracle; công cụ chỉ ghi nhận xác nhận (`python modes.py done <bước>` hoặc nút trong dashboard). Phải làm đúng thứ tự.
 - **Kiểm tra hạn mức** (`python allowance.py --write-config`, hoặc nút trong dashboard) chỉ đọc: cộng OCPU/RAM A1 và dung lượng boot+block volume đang có trong các compartment truy cập được (home region), so với mức miễn phí. Thành công thì ghi `verified_free_*` và `verified_at_utc` vào config.json; hiệu lực 24 giờ. Đây là ước tính, không thấy hóa đơn: vẫn đối chiếu trong Console. Không bao giờ tự đặt `confirmed_*`.
 - **Xác nhận cuối** do bạn tự đặt trong config.json: `confirmed_free_tier: true` (free_tier) hoặc `confirmed_payg_and_zero_cost: true` (payg). Config cũ không có `mode` được coi là `payg`.
-- **Mức miễn phí giống nhau ở cả hai chế độ.** Theo trang [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) của Oracle, mọi tenancy nhận 1.500 giờ OCPU + 9.000 giờ GB mỗi tháng cho `VM.Standard.A1.Flex` (= 2 OCPU / 12 GB chạy cả tháng) và tổng 200 GB boot + block volume. Nâng PAYG không làm tăng mức này, phần vượt bị tính phí, nên cả hai chế độ chặn ở 2 OCPU / 12 GB / 200 GB.
+- **Giới hạn của X-Agents** là 2 OCPU, 12 GB RAM và 200 GB tổng ổ khởi động và ổ dữ liệu cho cả hai chế độ. Hạn mức hợp đồng có thể khác. Kiểm tra Console trước khi xác nhận. Mỗi lần ghi kết quả kiểm tra hạn mức sẽ đặt lại cờ xác nhận chi phí. Trước mỗi lần gửi yêu cầu tạo máy, chương trình đọc lại tài nguyên hiện có. Phạm vi phụ thuộc quyền IAM và không bao gồm lịch sử tính tiền.
 - Máy Always Free nhàn rỗi (7 ngày: CPU p95, mạng và RAM A1 đều dưới 20%) có thể bị Oracle thu hồi. Chưa tìm thấy tài liệu chính thức nói PAYG được miễn trừ; đừng giả định. PAYG cũng không đảm bảo có capacity.
 - Nâng PAYG: Console → Billing → Upgrade and Manage Payment; thẻ có thể bị ủy quyền tạm một khoản và mất 1–2 ngày để hoàn tất. Các con số hạn mức có thể thay đổi, hãy đọc lại trang Oracle trước khi chạy.
 
@@ -95,7 +95,7 @@ python worker.py
 python worker.py --apply
 
 ## Safety
-Verify actual current PAYG, pricing, tenancy-wide remaining free CPU/RAM/storage and network/image eligibility in Console. Enter remaining verified allowances and timezone-aware verified_at_utc (UTC ISO 8601); confirmation expires after 24h. Local guard is not a billing guarantee. Default dry-run and zero allowance fail closed. A single host and directory only. Do not reset uncertain/submitted/stopped state blindly: inspect OCI first. Stop during submission can leave uncertain state. Notifications distinguish launch accepted and Running with public IP. Neither verifies SSH. No live cloud testing, automatic billing check, automatic ZIP lookup, or automatic signup yet.
+Verify the current account plan, pricing, tenancy-wide remaining free CPU/RAM/storage and network/image eligibility in Console. Enter remaining verified allowances and timezone-aware verified_at_utc (UTC ISO 8601); confirmation expires after 24h. Local guard is not a billing guarantee. Default dry-run and zero allowance fail closed. A single host and directory only. Do not reset uncertain/submitted/stopped state blindly: inspect OCI first. Stop during submission can leave uncertain state. Notifications distinguish launch accepted and Running with public IP. Neither verifies SSH. No live cloud testing, automatic billing check, automatic ZIP lookup, or automatic signup yet.
 
 ## Read-only discovery and monitoring
 ```sh
@@ -134,3 +134,15 @@ For a regional subnet, optionally set `"fallback_ads": ["exact-second-AD-name"]`
 The dashboard's **Tạm dừng** stops the process, not an OCI request already sent. Resume with **Bắt đầu** after the process exits. If interrupted during submission, the state is `uncertain`: use **Đối soát OCI** or `python worker.py --reconcile`. Only a single instance with the job's exact tag is adopted; an absent or ambiguous match requires manual OCI Console investigation. Do not delete state or create a fresh job until the earlier submission is resolved.
 
 Checks and retry tokens expire after 24 hours. The worker pauses when checks expire, and an expired token cannot safely be renewed automatically. Pause the worker and rerun the allowance check from the dashboard (or `python allowance.py --write-config`) to refresh a completed checklist before restarting. If the token itself has expired, inspect the earlier request and instance history in OCI before starting any new job. No automatic token rotation, or guarantee of eventual capacity is provided. The lock covers one host and data directory only; do not run independent copies against the same tenancy. The capacity dashboard is informational and does not reserve capacity or trigger launches. Confirm pricing and all resources in OCI; the allowance scan is an estimate and cannot prove zero cost.
+
+## Kiểm thử trước khi merge
+
+Chạy từ thư mục gốc trên Linux hoặc macOS với Python 3.12, OpenSSL và ssh-keygen.
+
+```sh
+python -m pip install -r requirements.txt python-dotenv coverage
+python -m coverage run -m unittest discover -v
+python -m coverage report
+```
+
+Ngưỡng là 100% dòng lệnh Python của ứng dụng, gồm CLI và dashboard phía máy chủ. Các tệp test_*.py nằm ngoài mẫu số. Kiểm thử dùng dữ liệu giả và thư mục tạm. Kiểm thử Chromium riêng dùng `TEST_CHROMIUM=1 python -m unittest -v test_private_session` sau khi cài Playwright và Chromium. Chỉ số trên không đo nhánh điều kiện, JavaScript hoặc giao dịch OCI thật.

@@ -47,7 +47,7 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 <section role="tabpanel" id="p-prep">
 <h2>Chuẩn bị trước khi đăng ký</h2><p class="lead">Chọn chế độ và kiểm tra thẻ trước, để không phải làm lại sau.</p>
 <label class="f"><span>Chế độ</span><select id="mode"><option value="">-- chọn chế độ --</option></select></label>
-<p id="modeinfo" class="hint">Free Tier: Đăng ký → Xác minh → Kiểm tra hạn mức → Tạo VPS. PAYG: thêm bước nâng cấp Pay As You Go trước khi kiểm tra hạn mức. Phần miễn phí giống nhau ở cả hai chế độ (2 OCPU / 12 GB / 200 GB); dùng vượt mức sẽ bị tính phí.</p>
+<p id="modeinfo" class="hint">Free Tier: Đăng ký → Xác minh → Kiểm tra hạn mức → Tạo VPS. PAYG: thêm bước nâng cấp Pay As You Go trước khi kiểm tra hạn mức. X-Agents giới hạn cả hai chế độ ở 2 OCPU / 12 GB / 200 GB. Hãy đối chiếu hạn mức thực tế trong Console.</p>
 <h3>Kiểm tra loại thẻ</h3>
 <label class="f"><span>Loại thẻ</span><select id="kind"><option value="credit">Tín dụng (credit) vật lý</option><option value="debit">Ghi nợ (debit) vật lý</option><option value="prepaid">Trả trước (prepaid)</option><option value="virtual">Thẻ ảo (virtual)</option><option value="disposable">Dùng một lần</option></select></label>
 <label class="chk"><input type="checkbox" id="pin"> Thẻ yêu cầu PIN khi thanh toán</label>
@@ -128,7 +128,7 @@ const HINT={
  provision:['Tạo máy A1 2 OCPU / 12 GB. Cần config.json đã điền và xác nhận chi phí.',[]]};
 let mt,last='',state={mode:null,manualDone:false,ready:false};
 function msg(t,ok){const m=el('msg');m.textContent=t||'';m.className=ok?'ok':'err';m.hidden=!t;clearTimeout(mt);if(t&&ok)mt=setTimeout(()=>{m.hidden=true},6000)}
-function show(t,keep){if(!TABS.includes(t))t='prep';for(const k of TABS){el('p-'+k).hidden=k!==t;const b=el('t-'+k);b.setAttribute('aria-selected',k===t);b.tabIndex=k===t?0:-1}history.replaceState(null,'','#'+t);if(!keep)window.scrollTo(0,0);if((t==='mon'||t==='vps')&&el('token').value)refresh();if(t==='info'&&el('token').value){regInfo();loadHist(true)}}
+function show(t,keep){if(!TABS.includes(t))t='prep';for(const k of TABS){el('p-'+k).hidden=k!==t;const b=el('t-'+k);b.setAttribute('aria-selected',k===t);b.tabIndex=k===t?0:-1}history.replaceState(null,'','#'+t);if(!keep)window.scrollTo(0,0);if((t==='mon'||t==='vps')&&el('token').value)refresh();if(t==='mon'&&el('token').value)el('cap').click();if(t==='info'&&el('token').value){regInfo();loadHist(true)}}
 for(const k of TABS)el('t-'+k).onclick=()=>show(k);
 document.addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g){e.preventDefault();show(g.dataset.go)}});
 document.querySelector('nav').addEventListener('keydown',e=>{const i=TABS.findIndex(k=>el('t-'+k).getAttribute('aria-selected')==='true');const n=e.key==='ArrowRight'?i+1:e.key==='ArrowLeft'?i-1:-1;if(n>=0&&n<TABS.length){show(TABS[n],true);el('t-'+TABS[n]).focus()}});
@@ -141,12 +141,12 @@ function render(j){const man=j.steps.filter(s=>s.kind==='manual'),auto=j.steps.f
  state={mode:j.mode,manualDone:!!j.mode&&man.every(s=>s.done),ready:j.ready};
  const sel=el('mode');if(sel.options.length<2)for(const k in j.modes){const o=document.createElement('option');o.value=k;o.textContent=j.modes[k];sel.append(o)}sel.value=j.mode||'';
  el('reg-empty').hidden=!!j.mode;el('steps-reg').replaceChildren(...man.map(stepItem));el('steps-vps').replaceChildren(...auto.map(stepItem));
- el('vps-lock').hidden=state.manualDone||!j.mode;el('allow').disabled=!state.manualDone;el('start').disabled=!j.ready;
+ el('vps-lock').hidden=state.manualDone||!j.mode;el('allow').disabled=!state.manualDone;el('start').disabled=!j.can_start;
  el('t-prep').classList.toggle('done',!!j.mode);el('t-reg').classList.toggle('done',state.manualDone);el('t-vps').classList.toggle('done',auto.length>0&&auto.every(s=>s.done))}
 async function loadMode(force){try{const j=await call('mode');const s=JSON.stringify(j);if(force||s!==last){last=s;render(j)}return j}catch(e){if(force)msg(e.message)}}
 async function refresh(){try{const j=await call('status');el('status').textContent=JSON.stringify({running:j.running,...j.state},null,2);el('logs').textContent=j.logs;el('nologs').hidden=!!j.logs}catch(e){el('status').textContent=e.message}}
 el('mode').onchange=async()=>{if(!el('mode').value)return;try{await call('mode?mode='+encodeURIComponent(el('mode').value),'POST');msg('Đã chọn chế độ. Có thể sang bước tiếp theo.',true);await loadMode(true)}catch(e){msg(e.message);await loadMode(true)}};
-el('allow').onclick=async()=>{msg('');el('status').textContent='Đang kiểm tra hạn mức...';try{const j=await call('allowance','POST');el('status').textContent=JSON.stringify(j,null,2);msg('Hạn mức đạt. Có thể bắt đầu sau khi xác nhận trong config.json.',true);await loadMode(true)}catch(e){el('status').textContent=e.message;msg('Kiểm tra hạn mức chưa đạt: '+e.message.split('\n').pop().slice(0,200))}};
+el('allow').onclick=async()=>{msg('');el('status').textContent='Đang kiểm tra hạn mức...';try{const j=await call('allowance','POST');el('status').textContent=JSON.stringify(j,null,2);msg('Đã cập nhật hạn mức và đặt lại xác nhận. Kiểm tra chi phí rồi xác nhận trong config.json.',true);await loadMode(true)}catch(e){el('status').textContent=e.message;msg('Kiểm tra hạn mức chưa đạt: '+e.message.split('\n').pop().slice(0,200))}};
 for(const a of ['start','stop'])el(a).onclick=async()=>{if(a==='start'&&!confirm('Đã kiểm tra hạn mức, giá và chi phí trong Console, và xác nhận trong config.json?'))return;try{await call(a,'POST');msg(a==='start'?'Worker đã khởi chạy; theo dõi ở khung trạng thái và tab Giám sát.':'Đã yêu cầu dừng.',true);await refresh();await loadMode(true)}catch(e){msg(e.message)}};
 el('refresh').onclick=async()=>{await refresh();await loadMode(true)};
 el('card').onclick=async()=>{try{const j=await call('card?kind='+el('kind').value+'&pin='+(el('pin').checked?1:0));const tag={oracle:'[Oracle]',reported:'[chưa có trong tài liệu Oracle đã đọc]',practical:'[gợi ý]'};const v={ok:'PHÙ HỢP',conditional:'CÓ ĐIỀU KIỆN',avoid:'NÊN TRÁNH'}[j.verdict];el('cardout').textContent=[v,...j.reasons.map(r=>'• '+r.text+' '+tag[r.source]),'','Nhắc:',...j.reminders.map(r=>'• '+r.text+' '+tag[r.source]),'','Tạm giữ khi đăng ký: '+j.holds_usd.signup+' USD; khi nâng PAYG: '+j.holds_usd.payg_upgrade+' USD.','Số dư khả dụng gợi ý (không phải của Oracle): '+j.suggested_balance_vnd.signup.toLocaleString('vi-VN')+'đ / '+j.suggested_balance_vnd.payg_upgrade.toLocaleString('vi-VN')+'đ.'].join('\n')}catch(e){msg(e.message)}};
@@ -208,7 +208,7 @@ setInterval(()=>{if(el('token').value&&!document.hidden)el('cap').click()},60000
 const F=['first_name','last_name','email','phone','address1','address2','ward','city','state','postal_code','account_name','home_region'];
 const profile=()=>({...Object.fromEntries(F.map(k=>[k,el(k).value])),owner_confirmed:el('owner').checked});
 async function post(path,body){if(!el('token').value)throw Error('Nhập token ở thanh trên cùng trước.');const r=await fetch('/api/'+path,{method:'POST',headers:{Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===401?'Token không đúng.':(j.error||r.status));return j}
-async function regInfo(){try{const j=await call('registration');el('reg-launch').disabled=!(j.saved&&j.can_launch);const t=[j.saved?'Đã lưu hồ sơ.':'Chưa lưu hồ sơ.'];if(j.reason)t.push(j.reason);if(j.running)t.push('Trợ lý đang chạy: làm tiếp trong cửa sổ Chromium vừa mở.');if(j.stage&&j.stage!=='not_started')t.push('Giai đoạn quan sát được (chỉ tham khảo): '+j.stage+'.');el('reg-info').textContent=t.join(' ')}catch(e){el('reg-info').textContent=e.message}}
+async function regInfo(){try{const j=await call('registration');el('reg-launch').disabled=!(j.saved&&j.can_launch&&!j.running);const t=[j.saved?'Đã lưu hồ sơ.':'Chưa lưu hồ sơ.'];if(j.reason)t.push(j.reason);if(j.running)t.push('Trợ lý đang chạy: làm tiếp trong cửa sổ Chromium vừa mở.');if(j.stage&&j.stage!=='not_started')t.push('Giai đoạn quan sát được (chỉ tham khảo): '+j.stage+'.');el('reg-info').textContent=t.join(' ')}catch(e){el('reg-info').textContent=e.message}}
 el('reg-save').onclick=async()=>{try{await post('registration/profile',profile());msg('Đã lưu hồ sơ và thêm vào lịch sử.',true);await regInfo();await loadHist()}catch(e){msg(e.message)}};
 el('reg-launch').onclick=async()=>{try{await post('registration/launch');msg('Đã mở Chromium với trang đăng ký chính thức. Điền các bước còn lại tại đó; quay lại tab 3 khi xong.',true);await regInfo()}catch(e){msg(e.message)}};
 el('reg-del').onclick=async()=>{if(!confirm('Xóa hồ sơ đã lưu trên máy này?'))return;try{await post('registration/delete');msg('Đã xóa hồ sơ.',true);await regInfo()}catch(e){msg(e.message)}};
@@ -229,6 +229,6 @@ el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('output'
 const fm=location.hash.match(/^#token=([\w-]+)/);if(fm){sessionStorage.setItem('tok',fm[1]);history.replaceState(null,'',location.pathname)}
 el('token').value=sessionStorage.getItem('tok')||'';
 el('token').onchange=async()=>{sessionStorage.setItem('tok',el('token').value);const j=await loadMode(true);await refresh();regInfo();if(j&&!location.hash)show(!j.mode?'prep':state.manualDone?'vps':'reg')};
-setInterval(()=>{if(el('token').value){refresh();loadMode()}},5000);
+setInterval(()=>{if(el('token').value&&!document.hidden){refresh();loadMode();if(!el('p-info').hidden)regInfo()}},5000);
 (async()=>{const h=location.hash.slice(1);show(TABS.includes(h)?h:'prep',true);if(el('token').value){const j=await loadMode(true);await refresh();if(j&&!TABS.includes(h)&&j.mode)show(state.manualDone?'vps':'reg',true)}})();
 </script></html>

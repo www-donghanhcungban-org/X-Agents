@@ -201,15 +201,20 @@ def rank_regions(samples, now, min_samples):
 def stats(samples, now=None, window_days=7, min_samples=12):
     """Pure: availability statistics per (region, AD) over the window."""
     now = now or modes.now(); cutoff = now - datetime.timedelta(days=window_days)
-    samples = [s for s in samples if cutoff <= _parse(s['ts']) <= now]
+    valid = []
+    for row in samples:
+        try:
+            if cutoff <= _parse(row['ts']) <= now:
+                valid.append(row)
+        except (KeyError, ValueError, TypeError):
+            continue
+    samples = valid
     if samples:
         scope = max(samples, key=lambda s: _parse(s['ts'])).get('scope')
         samples = [s for s in samples if s.get('scope') == scope]
     g = {}; errors = collections.Counter()
     for s in samples:
-        try: t = _parse(s['ts'])
-        except (KeyError, ValueError): continue
-        if t < cutoff: continue
+        t = _parse(s['ts'])
         if s['status'] not in (AVAILABLE, FULL):
             if s['status'] == 'ERROR': errors['%s @ %s: %s' % (s['region'], s['ad'], s.get('error', '?'))] += 1
             continue  # HARDWARE_NOT_SUPPORTED etc. are not capacity signals

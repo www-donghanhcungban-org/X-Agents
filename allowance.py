@@ -6,7 +6,14 @@ home-region tenancy against the free allocation. It cannot see billing, so confi
 import argparse, json, pathlib
 import modes
 
-LIVE_EXCLUDED = ('TERMINATED', 'TERMINATING')
+LIVE_EXCLUDED = ('TERMINATED',)
+
+
+def quantity(value):
+    import math
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError('OCI inventory has missing or invalid resource sizes')
+    return value
 
 
 def evaluate(used, c):
@@ -38,25 +45,33 @@ def collect_config(oci, cfg):
     block = oci.core.BlockstorageClient(cfg)
     pages = oci.pagination.list_call_get_all_results
     tenancy = cfg['tenancy']
+    regions = identity.list_region_subscriptions(tenancy).data
+    if not any(r.is_home_region and r.region_name == cfg['region'] and r.status == 'READY' for r in regions):
+        raise ValueError('Allowance requires a ready home region')
     comps = [tenancy] + [x.id for x in pages(identity.list_compartments, tenancy, compartment_id_in_subtree=True,
                                               access_level='ACCESSIBLE', lifecycle_state='ACTIVE').data]
     ads = [a.name for a in identity.list_availability_domains(tenancy).data]
+    if not ads:
+        raise ValueError("No availability domains for boot volume inventory")
     used = {'ocpus': 0.0, 'memory_gb': 0.0, 'storage_gb': 0}
     for comp in comps:
         for i in pages(compute.list_instances, comp).data:
-            if i.lifecycle_state not in LIVE_EXCLUDED and i.shape.startswith('VM.Standard.A1') and i.shape_config:
-                used['ocpus'] += i.shape_config.ocpus or 0; used['memory_gb'] += i.shape_config.memory_in_gbs or 0
+            if i.lifecycle_state not in LIVE_EXCLUDED and i.shape.startswith('VM.Standard.A1'):
+                if i.shape_config is None:
+                    raise ValueError('Missing A1 shape configuration')
+                used['ocpus'] += quantity(i.shape_config.ocpus)
+                used['memory_gb'] += quantity(i.shape_config.memory_in_gbs)
         for ad in ads:
             for b in pages(block.list_boot_volumes, ad, comp).data:
-                if b.lifecycle_state not in LIVE_EXCLUDED: used['storage_gb'] += b.size_in_gbs or 0
+                if b.lifecycle_state not in LIVE_EXCLUDED: used['storage_gb'] += quantity(b.size_in_gbs)
         for v in pages(block.list_volumes, comp).data:
-            if v.lifecycle_state not in LIVE_EXCLUDED: used['storage_gb'] += v.size_in_gbs or 0
+            if v.lifecycle_state not in LIVE_EXCLUDED: used['storage_gb'] += quantity(v.size_in_gbs)
     return used
 
 
 def run(config_path, root='.', write_config=False, collector=collect):
     """Check allowance; on success record the step and optionally refresh config values."""
-    from worker import validate  # local import: worker imports notify/monitor
+    from worker import validate, save  # local import: worker imports notify/monitor
     cpath = pathlib.Path(config_path)
     c = json.loads(cpath.read_text())
     p = modes.load(root)
@@ -70,7 +85,9 @@ def run(config_path, root='.', write_config=False, collector=collect):
     if write_config:
         c.update(result['config_values']); c['verified_at_utc'] = modes.now().isoformat()
         validate(c)
-        tmp = cpath.with_suffix('.tmp'); tmp.write_text(json.dumps(c, indent=2)); tmp.replace(cpath)
+        for mode in modes.MODES.values():
+            c[mode['confirm']] = False
+        save(cpath, c)
     if pending == 'allowance':
         modes.complete_auto(root, 'allowance')
     else:
