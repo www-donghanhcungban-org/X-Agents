@@ -167,6 +167,37 @@ def region_snapshot(samples, now):
                 shape=[samples[-1].get('ocpus'), samples[-1].get('memory_gb')])
 
 
+def rank_regions(samples, now, min_samples):
+    """Count each regional observation once regardless of the number of ADs."""
+    rounds = collections.defaultdict(dict)
+    for row in samples:
+        rounds[row['region'], _parse(row['ts'])][row['ad']] = row
+    regions = {}
+    for (region, stamp), domains in sorted(rounds.items()):
+        item = regions.setdefault(region, dict(region=region, home=bool(next(iter(domains.values())).get('home')),
+                                                positive=0, measured=0, unknown=0, last_available=None))
+        values = list(domains.values())
+        available = any(x['status'] == AVAILABLE and
+                        (x.get('available_count') is None or x['available_count'] > 0)
+                        for x in values)
+        if available:
+            item['positive'] += 1
+            item['last_available'] = stamp.isoformat()
+        if available or all(x['status'] == FULL for x in values):
+            item['measured'] += 1
+        else:
+            item['unknown'] += 1
+        item['current'] = available
+        item['stale'] = (now - stamp).total_seconds() > 1200
+    for r in regions.values():
+        total = r['measured'] + r['unknown']
+        r['ranked'] = (not r['stale'] and r['positive'] > 0 and r['measured'] >= min_samples
+                       and r['measured'] >= 0.8 * total)
+        r['ratio'] = round(r['positive'] / total, 4)
+    return sorted(regions.values(), key=lambda r: (not r['ranked'], -r['ratio'],
+                                                   -r['measured'], r['region']))
+
+
 def stats(samples, now=None, window_days=7, min_samples=12):
     """Pure: availability statistics per (region, AD) over the window."""
     now = now or modes.now(); cutoff = now - datetime.timedelta(days=window_days)
@@ -205,7 +236,8 @@ def stats(samples, now=None, window_days=7, min_samples=12):
     groups.sort(key=lambda x: (not x['ranked'], -x['availability_ratio'], -(x['avg_available_count'] or 0), -x['samples']))
     ranked = [x for x in groups if x['ranked']]
     pick = lambda xs: next(iter(xs), None)
-    return {**region_snapshot(samples, now), 'window_days': window_days, 'min_samples': min_samples, 'groups': groups,
+    return {**region_snapshot(samples, now), 'regional_history': rank_regions(samples, now, min_samples),
+            'window_days': window_days, 'min_samples': min_samples, 'groups': groups,
             'best_overall': pick(ranked), 'best_for_free_allowance': pick([x for x in ranked if x['free_allowance_applies']]),
             'errors': [{'what': k, 'count': v} for k, v in errors.most_common(5)], 'limitations': LIMITATIONS}
 

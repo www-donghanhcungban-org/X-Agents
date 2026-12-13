@@ -370,12 +370,78 @@ def run_job(oci, c, s, path, client, details, cfg, gate=None):
     save(path, s)
 
 
+def prepare_existing(oci, cfg, c, path):
+    """Discover one home-region target, staging only local files."""
+    import allowance
+    root = path.parent
+    if (root / "state.json").exists():
+        raise ValueError("Existing job: resume or reconcile it before preparing another")
+    mode = c.get("mode")
+    if mode not in modes.MODES:
+        raise ValueError("Select free_tier or payg in config.json")
+    modes.check_shape(c)
+    verify_plan(oci, cfg, root, c)
+    c = dict(c)
+    if c.get("compartment_id") == "REPLACE":
+        c["compartment_id"] = cfg["tenancy"]
+    comp = c["compartment_id"]
+    pages = oci.pagination.list_call_get_all_results
+    client = oci.core.ComputeClient(cfg)
+    network = oci.core.VirtualNetworkClient(cfg)
+    if c.get("subnet_id") == "REPLACE":
+        subnets = [x for x in pages(network.list_subnets, comp).data
+                   if x.lifecycle_state == "AVAILABLE" and x.prohibit_public_ip_on_vnic is False]
+        if len(subnets) != 1:
+            raise ValueError("Set subnet_id explicitly: expected one available public subnet")
+        c["subnet_id"] = subnets[0].id
+    if c.get("availability_domain") == "REPLACE":
+        subnet = network.get_subnet(c["subnet_id"]).data
+        identity = oci.identity.IdentityClient(cfg)
+        ads = sorted(x.name for x in pages(identity.list_availability_domains, cfg["tenancy"]).data)
+        if not ads:
+            raise ValueError("No AD in home region")
+        c["availability_domain"] = subnet.availability_domain or ads[0]
+        if not subnet.availability_domain and not c.get("fallback_ads"):
+            c["fallback_ads"] = ads[1:]
+    if c.get("image_id") == "REPLACE":
+        images = pages(client.list_images, comp, shape=SHAPE, operating_system="Canonical Ubuntu").data
+        candidates = [x for x in images if x.lifecycle_state == "AVAILABLE"
+                      and (x.operating_system_version or "").startswith("24.04")
+                      and "aarch64" in x.display_name.lower() and not x.compartment_id]
+        if not candidates:
+            raise ValueError("Select a compatible Ubuntu ARM image_id explicitly")
+        c["image_id"] = max(candidates, key=lambda x: x.time_created).id
+    _, key = launch_inputs(c, root)
+    preflight(oci, c, cfg, client, network)
+    report = allowance.evaluate(allowance.collect_config(oci, cfg), c)
+    if not report["ok"]:
+        raise ValueError(", ".join(report["problems"]))
+    c.update(report["config_values"], verified_at_utc=utcnow().isoformat(),
+             confirmed_free_tier=False, confirmed_payg_and_zero_cost=False,
+             prepared_target=fingerprint(c, cfg, key))
+    validate(c)
+    save(path, c)
+    progress = modes.select(root, mode)
+    for step, _, kind in modes.MODES[mode]["steps"]:
+        if kind == modes.MANUAL and step not in progress["done"]:
+            modes.complete_manual(root, step)
+    if "allowance" in progress["done"]:
+        modes.refresh_allowance(root)
+    else:
+        modes.complete_auto(root, "allowance")
+    return dict(region=cfg["region"], ads=domains(c), image=c["image_id"],
+                subnet=c["subnet_id"], remaining=report["remaining"],
+                confirm_after_review=modes.MODES[mode]["confirm"])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default="config.json")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--account-status", action="store_true",
                       help="Check Oracle plan and record a verified Free Tier before upgrading")
+    mode.add_argument("--prepare-existing", action="store_true",
+                      help="Stage an existing account locally without launching")
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--reconcile", action="store_true")
@@ -383,6 +449,16 @@ def main():
     config_path = pathlib.Path(a.config).resolve()
     root = config_path.parent
     c = json.loads(config_path.read_text(encoding="utf-8"))
+    if a.prepare_existing:
+        import oci
+        with (root / "worker.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cfg = oci.config.from_file(profile_name=c.get("profile", "DEFAULT"))
+            try:
+                print(json.dumps(prepare_existing(oci, cfg, c, config_path), indent=2))
+            except ValueError as error:
+                raise SystemExit(str(error)) from None
+        return
     if a.account_status:
         import oci
         cfg = oci.config.from_file(profile_name=c.get("profile", "DEFAULT"))
@@ -414,7 +490,10 @@ def main():
         path = root / "state.json"
         if a.reconcile and not path.exists():
             raise ValueError("No job state to reconcile")
-        s = load_state(path, fingerprint(c, cfg, public_key))
+        binding = fingerprint(c, cfg, public_key)
+        if not a.reconcile and c.get("prepared_target", binding) != binding:
+            raise ValueError("Prepared target changed, review configuration")
+        s = load_state(path, binding)
         client = oci.core.ComputeClient(cfg, retry_strategy=oci.retry.NoneRetryStrategy())
         network = oci.core.VirtualNetworkClient(cfg)
         if a.reconcile:

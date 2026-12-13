@@ -105,6 +105,15 @@ class Handler(BaseHTTPRequestHandler):
                 except FileNotFoundError: return self.send(503, json.dumps({"error":"Không tìm thấy cấu hình OCI hoặc config.json trên máy dashboard."}))
                 except Exception as e: return self.send(503, json.dumps({"error":"Không xác minh được OCI. Kiểm tra profile, quyền đọc subscription và kết nối.", "error_type":type(e).__name__}))
                 return self.send(200, json.dumps({"stage": stage}))
+            if u.path=="/api/prepare":
+                with LOCK:
+                    if PROCESS and PROCESS.poll() is None:
+                        raise ValueError("Pause the worker first")
+                    result = subprocess.run([sys.executable, str(SCRIPT), "--prepare-existing"],
+                                            cwd=ROOT, capture_output=True, text=True, timeout=180)
+                    if result.returncode:
+                        raise ValueError("Kiểm tra profile OCI, quyền đọc, subnet, image, khóa SSH và trạng thái cũ. Chạy worker.py --prepare-existing để xem chi tiết.")
+                    return self.send(200, json.dumps(json.loads(result.stdout)))
             if u.path=="/api/start": start()
             elif u.path=="/api/stop": stop()
             elif u.path=="/api/reconcile": return self.send(200,json.dumps(reconcile()))

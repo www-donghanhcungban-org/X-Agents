@@ -253,6 +253,40 @@ class ProvisioningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.load_state(self.path, "binding")
 
+    def test_prepare_existing_without_launch(self):
+        cfg = dict(tenancy="ocid1.tenancy.oc1..t", region="home")
+        c = dict(self.c, mode="payg", ocpus=2, memory_gb=12, availability_domain="REPLACE",
+                 image_id="REPLACE", subnet_id="REPLACE", compartment_id="REPLACE")
+        path = self.root / "config.json"
+        self.oci.core = Mock()
+        self.oci.identity = Mock()
+        ident = self.oci.identity.IdentityClient.return_value
+        ident.list_region_subscriptions.return_value.data = [NS(is_home_region=True, region_name="home")]
+        ident.list_availability_domains.return_value.data = [NS(name="B"), NS(name="A")]
+        net = self.oci.core.VirtualNetworkClient.return_value
+        subnet = NS(id=self.c["subnet_id"], availability_domain=None,
+                    lifecycle_state="AVAILABLE", prohibit_public_ip_on_vnic=False)
+        net.list_subnets.return_value.data = [subnet]
+        net.get_subnet.return_value.data = subnet
+        cli = self.oci.core.ComputeClient.return_value
+        img = NS(id=self.c["image_id"], lifecycle_state="AVAILABLE", compartment_id=None,
+                 operating_system_version="24.04", display_name="Ubuntu-aarch64", time_created=1)
+        cli.list_images.return_value.data = [img]
+        cli.get_image.return_value.data = img
+        cli.list_image_shape_compatibility_entries.return_value.data = [NS(shape=worker.SHAPE)]
+        with patch("worker.launch_inputs", return_value=("DEFAULT", "key")), patch(
+                "allowance.collect_config", return_value=dict(ocpus=0, memory_gb=0, storage_gb=0)):
+            result = worker.prepare_existing(self.oci, cfg, c, path)
+            self.assertEqual(result["ads"], ["A","B"])
+            prepared = json.loads(path.read_text())
+            self.assertFalse(prepared["confirmed_payg_and_zero_cost"])
+            self.assertTrue(worker.modes.describe(self.root)["ready"])
+            net.list_subnets.return_value.data.append(subnet)
+            with self.assertRaisesRegex(ValueError, "subnet_id"):
+                worker.prepare_existing(self.oci, cfg, c, path)
+            self.assertEqual(json.loads(path.read_text()), prepared)
+        cli.launch_instance.assert_not_called()
+
     def test_preflight_is_read_only_and_rejects_image(self):
         identity = Mock()
         identity.list_region_subscriptions.return_value = NS(data=[NS(is_home_region=True, region_name="home")])

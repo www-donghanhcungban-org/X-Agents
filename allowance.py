@@ -29,6 +29,10 @@ def collect(profile):
     """Sum existing A1 compute and all boot/block volumes across accessible compartments."""
     import oci
     cfg = oci.config.from_file(profile_name=profile)
+    return collect_config(oci, cfg)
+
+
+def collect_config(oci, cfg):
     identity = oci.identity.IdentityClient(cfg)
     compute = oci.core.ComputeClient(cfg)
     block = oci.core.BlockstorageClient(cfg)

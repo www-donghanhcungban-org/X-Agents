@@ -1,6 +1,16 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
 
+## Đã có tài khoản OCI
+
+Dùng profile API Key trong ~/.oci/config và khóa SSH công khai. Sao chép config.example.json thành config.json nếu chưa có, điền mode, profile và ssh_public_key_file. Chạy `python worker.py --prepare-existing` hoặc chọn **Chuẩn bị tài khoản đã có**. Cần quyền đọc OSP, Identity, mạng, image và tài nguyên. Công cụ kiểm tra gói và vùng gốc, ghi nhận các bước tài khoản đã xác minh, kiểm tra hạn mức và đặt lại xác nhận chi phí. Chưa có lệnh tạo VPS ở bước này.
+
+Các trường REPLACE dùng compartment gốc, subnet công khai duy nhất và Ubuntu 24.04 ARM mới nhất tương thích. Nếu có nhiều subnet hãy điền subnet_id. AD tự động lấy theo subnet, với subnet cấp vùng sẽ dùng các AD trong vùng gốc. Muốn cố định một AD, điền availability_domain và để fallback_ads trống. Kiểm tra lại cấu hình, đường ra Internet, giá và hạn mức trên Console rồi bật cờ xác nhận được hiển thị. Dùng `python worker.py --apply` để bắt đầu. Nếu đã có state.json, tiếp tục hoặc đối soát tác vụ cũ.
+
+## Vùng tiềm năng
+
+Để khảo sát độc lập, chạy `python capacity.py watch` với profile OCI và config.json, hoặc dùng dịch vụ capacity trong Compose. Xem mục 5 trên dashboard. Quét mọi vùng READY mà tài khoản đã đăng ký dịch vụ. Một lượt dương tính khi có ít nhất một AD báo còn chỗ cho cấu hình đang xem. Xếp theo số lượt dương tính chia tổng số lượt ghi nhận trong 7 ngày, kể cả lượt chưa rõ. Chỉ đề xuất vùng có ít nhất 12 lượt xác định, độ phủ từ 80%, đã có lần còn chỗ và lần đo gần nhất trong 20 phút. Đây là các ngưỡng lọc của X-Agents. Dữ liệu không đo khả năng duyệt tài khoản, không bao gồm vùng chưa đăng ký dịch vụ và không thay đổi vùng tạo máy.
+
 ## Hai chế độ / Two modes
 
 Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free_tier|payg`; đặt cùng giá trị vào `"mode"` trong config.json. Tiến trình lưu ở `progress.json` (đã nằm trong .gitignore). Worker và nút Bắt đầu chỉ chạy khi mọi bước trước "tạo VPS" đã xong.
