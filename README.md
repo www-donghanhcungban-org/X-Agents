@@ -1,4 +1,4 @@
-# OCI Auto VPS — v0.3 development preview
+# OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
 
 ## Docker (Linux)
@@ -11,10 +11,11 @@ python3 -m venv .venv
 pip install -r requirements.txt
 cp config.example.json config.json
 python worker.py
+python worker.py --preflight
 python worker.py --apply
 
 ## Safety
-Verify actual current PAYG, pricing, tenancy-wide remaining free CPU/RAM/storage and network/image eligibility in Console. Enter remaining verified allowances and timezone-aware verified_at_utc (UTC ISO 8601); confirmation expires after 24h. Local guard is not a billing guarantee. Default dry-run and zero allowance fail closed. A single host and directory only. Do not reset uncertain/submitted/stopped state blindly: inspect OCI first. Stop during submission can leave uncertain state. Notifications distinguish launch accepted and Running with public IP. Neither verifies SSH. No live cloud testing, automatic billing check, automatic ZIP lookup, or automatic signup yet.
+Verify actual current PAYG, pricing, tenancy-wide remaining free CPU/RAM/storage and network/image eligibility in Console. Enter remaining verified allowances and timezone-aware verified_at_utc (UTC ISO 8601); confirmation expires after 24h. Local guard is not a billing guarantee. Default dry-run and zero allowance fail closed. A single host and configuration directory only. The paid-tenancy policy caps manual allowances at 3,000 OCPU-hours, 18,000 GB-hours and 200 GB combined boot/block storage, with a conservative 744-hour forecast (not actual billing). Verify all usage, including other compartments, volumes and services, before entering remaining allowance. Free-only accounts have different allowances. Do not reset uncertain/submitted/stopped state blindly: inspect OCI first. Stop during submission can leave uncertain state. Notifications distinguish launch accepted and Running with public IP. Neither verifies SSH. No live cloud testing, automatic billing check, automatic ZIP lookup, or automatic signup yet.
 
 ## Read-only discovery and monitoring
 ```sh
@@ -41,3 +42,21 @@ python registration.py
 ```
 
 The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a dedicated Chromium profile and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. The profile is outside the repository and must remain private. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.
+
+
+## Provisioning recovery and verification (v0.4)
+
+- `--preflight` uses read-only OCI calls to confirm the configured home region, availability domain, subnet availability/public-IP eligibility and A1 image compatibility. It does not check billing, capacity, routing/firewalls, SSH or IAM permissions for launch.
+- `--apply` persists a private state file before submission, explicitly disables SDK launch retries, and binds the request to the tenancy, region, shape, subnet, image and actual SSH public key. Capacity and rate-limit retries reuse the same token and stop at the token's 24-hour window or the allowance verification deadline. Any ambiguous failure remains uncertain.
+- `python worker.py --config /path/to/config.json --reconcile` only lists instances in the configured compartment; it adopts exactly one instance tagged with the saved job token, updating local state. Name-only, missing or multiple matches require manual review. It never creates, deletes or changes cloud resources. An empty list is not proof of a failed launch. Use `monitor.py` for lifecycle and IP checks.
+- State and lock files are beside the resolved config file, not the shell's current working directory. Relative SSH public-key paths are config-relative. Keep a private local directory on a Linux filesystem; this is not distributed locking.
+- **Upgrade warning:** v0.3 state does not bind the real tenancy or SSH key and has no token timestamp. v0.4 intentionally refuses legacy state. Preserve it, inspect the Oracle Console and billing, and only prepare a separate clean job directory after manually confirming it is safe. Never discard an uncertain job to force another launch.
+
+Oracle references (verify the current terms for your account):
+- [Free Tier resources and home-region volume limits](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
+- [Cloud price list, paid A1 allowances](https://www.oracle.com/cloud/price-list/)
+- [Python SDK ComputeClient and retry-token lifetime](https://docs.oracle.com/en-us/iaas/tools/python/latest/api/core/client/oci.core.ComputeClient.html)
+
+## Offline tests
+
+`python -m unittest -v` covers validation, state persistence, duplicate prevention, retries, reconciliation, preflight and monitoring. `python registration.py --self-test` covers signup helper logic. No live launch, account creation or billing validation is performed by CI.

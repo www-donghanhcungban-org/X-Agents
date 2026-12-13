@@ -1,77 +1,355 @@
-import argparse, json, pathlib, time, random, uuid, fcntl, hashlib, datetime, math
+"""Single-host, fail-closed provisioning for an explicitly verified paid tenancy."""
+import argparse
+import base64
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import pathlib
+import random
+import tempfile
+import time
+import uuid
+
+from monitor import inspect_with_clients, wait
 from notify import notify
-from monitor import wait
+
+SHAPE = "VM.Standard.A1.Flex"
+TAG = "oci-auto-vps"
+MONTH_HOURS = 744
+VERIFICATION_SECONDS = 86400
+# Conservative local ceiling for the paid A1 allowance, not a billing API.
+LIMITS = {
+    "ocpus": (1, 4),
+    "memory_gb": (1, 24),
+    "boot_gb": (50, 200),
+    "verified_free_ocpu_hours": (0, 3000),
+    "verified_free_ram_hours": (0, 18000),
+    "verified_free_storage_gb": (0, 200),
+    "retry_seconds": (300, 3600),
+    "max_attempts": (1, 100),
+}
+TERMINAL = {"submitted", "uncertain", "stopped"}
 
 
-def save(path, state):
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(state, indent=2)); tmp.replace(path)
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError("Expected timezone-aware ISO 8601 timestamp")
+    try:
+        parsed = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("Expected timezone-aware ISO 8601 timestamp") from None
+    if parsed.utcoffset() is None:
+        raise ValueError("Expected timezone-aware ISO 8601 timestamp")
+    return parsed
+
+
+def require_fresh(value, now=None):
+    age = ((now or utcnow()) - timestamp(value)).total_seconds()
+    if not 0 <= age < VERIFICATION_SECONDS:
+        raise ValueError("Verification or retry-token window expired (or in the future)")
 
 
 def validate(c):
-    keys=('ocpus','memory_gb','boot_gb','verified_free_ocpu_hours','verified_free_ram_hours','verified_free_storage_gb','retry_seconds','max_attempts')
-    if any(type(c[k]) not in (int,float) or not math.isfinite(c[k]) for k in keys): raise ValueError('Invalid numeric input')
-    if type(c['max_attempts']) is not int or type(c['boot_gb']) is not int: raise ValueError('Expected integer attempts and storage')
-    if c['ocpus'] <= 0 or c['memory_gb'] <= 0 or not 50 <= c['boot_gb'] <= 200:
-        raise ValueError('Invalid shape')
-    if c['ocpus'] * 744 > c['verified_free_ocpu_hours'] or c['memory_gb'] * 744 > c['verified_free_ram_hours'] or c['boot_gb'] > c['verified_free_storage_gb']:
-        raise ValueError('Exceeds manually verified remaining free allowance')
-    if not 300 <= c['retry_seconds'] <= 3600 or not 1 <= c['max_attempts'] <= 100:
-        raise ValueError('Invalid retry limits')
+    if not isinstance(c, dict):
+        raise ValueError("Configuration must be a JSON object")
+    for key, (low, high) in LIMITS.items():
+        value = c.get(key)
+        if type(value) not in (int, float) or not low <= value <= high:
+            raise ValueError("Invalid or out-of-policy numeric field: " + key)
+    for key in ("boot_gb", "max_attempts", "retry_seconds"):
+        if type(c[key]) is not int:
+            raise ValueError("Expected integer: " + key)
+    if (c["ocpus"] * MONTH_HOURS > c["verified_free_ocpu_hours"]
+            or c["memory_gb"] * MONTH_HOURS > c["verified_free_ram_hours"]
+            or c["boot_gb"] > c["verified_free_storage_gb"]):
+        raise ValueError("Exceeds manually verified remaining free allowance")
+
+
+def check_allowance(c):
+    validate(c)
+    if c.get("confirmed_payg_and_zero_cost") is not True:
+        raise ValueError("Manual PAYG and cost verification required")
+    require_fresh(c.get("verified_at_utc"))
+
+
+def launch_inputs(c, root):
+    """Validate immutable launch inputs; a relative key path is config-relative."""
+    for key in ("name", "availability_domain", "ssh_public_key_file"):
+        v = c.get(key)
+        if not isinstance(v, str) or not v.strip() or v == "REPLACE":
+            raise ValueError("Missing launch field: " + key)
+    for key, prefixes in (
+        ("compartment_id", ("ocid1.compartment.", "ocid1.tenancy.")),
+        ("subnet_id", ("ocid1.subnet.",)),
+        ("image_id", ("ocid1.image.",)),
+    ):
+        value = c.get(key)
+        if (not isinstance(value, str) or not value.startswith(prefixes)
+                or any(ch.isspace() for ch in value)):
+            raise ValueError("Invalid OCID field: " + key)
+    profile = c.get("profile", "DEFAULT")
+    if not isinstance(profile, str) or not profile.strip():
+        raise ValueError("Invalid OCI profile")
+    key = pathlib.Path(c["ssh_public_key_file"]).expanduser()
+    if not key.is_absolute():
+        key = root / key
+    with key.open("r", encoding="utf-8") as handle:
+        public_key = handle.read(16385).strip()
+    parts = public_key.split()
+    allowed = {"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256",
+               "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"}
+    if len(public_key) > 16384 or len(parts) < 2 or "\n" in public_key or parts[0] not in allowed:
+        raise ValueError("Expected one OpenSSH public key, never a private key")
+    try:
+        wire = base64.b64decode(parts[1], validate=True)
+        alg = parts[0].encode("ascii")
+        if wire[:4] != len(alg).to_bytes(4, "big") or wire[4:4+len(alg)] != alg or len(wire) <= 4+len(alg):
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise ValueError("Malformed OpenSSH public key") from None
+    return profile, public_key
+
+
+def fingerprint(c, cfg, key):
+    # Bind the actual tenancy and region, not just the editable profile name.
+    # Allowance timestamps and retry settings are not part of the launch request.
+    launch = {k: c[k] for k in ("compartment_id", "availability_domain", "subnet_id",
+                                "image_id", "name", "ocpus", "memory_gb", "boot_gb")}
+    launch.update(tenancy=cfg["tenancy"], region=cfg["region"], shape=SHAPE,
+                  ssh_sha256=hashlib.sha256(key.encode()).hexdigest())
+    return hashlib.sha256(json.dumps(launch, sort_keys=True).encode()).hexdigest()
+
+
+def save(path, state):
+    """Write private state atomically and durably before any mutating API call."""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".state-", suffix=".tmp", delete=False) as f:
+        temp = pathlib.Path(f.name)
+        try:
+            json.dump(state, f, indent=2, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(temp, path)
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def load_state(path, binding):
+    if not path.exists():
+        return {"version": 2, "token": str(uuid.uuid4()), "fingerprint": binding,
+                "attempts": 0, "status": "ready"}
+    s = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(s, dict) or s.get("version") != 2:
+        raise ValueError("Legacy or invalid state: reconcile in OCI Console; do not blindly delete it")
+    if s.get("fingerprint") != binding:
+        raise ValueError("Launch identity changed; reconcile previous job first")
+    if (s.get("status") not in TERMINAL | {"ready"} or type(s.get("attempts")) is not int
+            or not 0 <= s["attempts"] <= 100):
+        raise ValueError("Invalid job state; reconcile in OCI Console")
+    try:
+        if str(uuid.UUID(s["token"])) != s["token"]:
+            raise ValueError()
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise ValueError("Invalid retry token in state") from None
+    if s["attempts"] or s["status"] in ("submitted", "uncertain"):
+        timestamp(s.get("first_attempt_at_utc"))
+        if not s["attempts"]:
+            raise ValueError("Invalid attempt count")
+    if s["status"] == "submitted" and not isinstance(s.get("instance_id"), str):
+        raise ValueError("Submitted state missing instance ID")
+    return s
+
+
+def summary(s):
+    return {k: v for k, v in s.items() if k not in ("token", "fingerprint")}
+
+
+def preflight(oci, c, cfg, client, network):
+    """Read-only checks. These do NOT prove pricing, quotas or capacity."""
+    identity = oci.identity.IdentityClient(cfg)
+    pages = oci.pagination.list_call_get_all_results
+    regions = pages(identity.list_region_subscriptions, cfg["tenancy"]).data
+    if not any(r.is_home_region and r.region_name == cfg["region"] for r in regions):
+        raise ValueError("OCI profile must target the tenancy home region")
+    ads = pages(identity.list_availability_domains, cfg["tenancy"]).data
+    if not any(a.name == c["availability_domain"] for a in ads):
+        raise ValueError("Availability domain not present in selected region")
+    subnet = network.get_subnet(c["subnet_id"]).data
+    if subnet.lifecycle_state != "AVAILABLE" or subnet.prohibit_public_ip_on_vnic:
+        raise ValueError("Subnet is unavailable or prohibits public IP")
+    if subnet.availability_domain and subnet.availability_domain != c["availability_domain"]:
+        raise ValueError("Subnet availability domain mismatch")
+    image = client.get_image(c["image_id"]).data
+    if image.lifecycle_state != "AVAILABLE":
+        raise ValueError("Image is not available")
+    compatible = pages(client.list_image_shape_compatibility_entries, c["image_id"]).data
+    if not any(entry.shape == SHAPE for entry in compatible):
+        raise ValueError("Image does not support Ampere A1")
+
+
+def matching_instances(oci, client, c, s):
+    instances = oci.pagination.list_call_get_all_results(
+        client.list_instances, c["compartment_id"]).data
+    tagged = [i for i in instances if (i.freeform_tags or {}).get(TAG) == s["token"]]
+    # A terminated tagged instance still proves that this job submitted a launch.
+    named = [i for i in instances if i.display_name == c["name"]
+             and i.lifecycle_state != "TERMINATED"]
+    return tagged, named
+
+
+def reconcile(oci, client, c, s, path):
+    """Adopt exactly one tag-matched instance; never resubmit or guess by name."""
+    tagged, named = matching_instances(oci, client, c, s)
+    if len(tagged) != 1:
+        return {"status": s["status"], "tag_matches": len(tagged),
+                "name_matches": len(named), "action": "manual_review_no_launch"}
+    i = tagged[0]
+    if s.get("instance_id") and s["instance_id"] != i.id:
+        raise ValueError("Tagged instance does not match saved instance ID")
+    if not s["attempts"]:
+        raise ValueError("Unexpected tag match before any recorded launch attempt")
+    s.update(status="submitted", instance_id=i.id)
+    save(path, s)
+    return {"status": "submitted", "instance_id": i.id,
+            "lifecycle_state": i.lifecycle_state, "action": "adopted_no_launch"}
+
+
+def is_retryable(error):
+    return error.status == 429 or (
+        error.status == 500 and "out of host capacity" in (error.message or "").lower())
+
+
+def run_job(oci, c, s, path, client, details):
+    if s["status"] in TERMINAL:
+        return
+    for _ in range(s["attempts"], c["max_attempts"]):
+        check_allowance(c)
+        tagged, named = matching_instances(oci, client, c, s)
+        if tagged or named:
+            s["status"] = "stopped"
+            save(path, s)
+            print("Matching instance exists; reconcile before any new job", flush=True)
+            return
+        # A slow read-only request must not let stale approval pass the launch gate.
+        check_allowance(c)
+        if s.get("first_attempt_at_utc"):
+            require_fresh(s["first_attempt_at_utc"])
+        else:
+            s["first_attempt_at_utc"] = utcnow().isoformat()
+        s["attempts"] += 1
+        s["status"] = "uncertain"
+        save(path, s)
+        try:
+            result = client.launch_instance(
+                details, opc_retry_token=s["token"],
+                retry_strategy=oci.retry.NoneRetryStrategy()).data
+        except oci.exceptions.ServiceError as error:
+            if not is_retryable(error):
+                raise
+            s["status"] = "ready"
+            save(path, s)
+            print("Retryable capacity/rate limit:", s["attempts"], flush=True)
+            if s["attempts"] < c["max_attempts"]:
+                delay = min(3600, c["retry_seconds"] * 2 ** min(s["attempts"] - 1, 4)
+                            + random.uniform(0, 30))
+                time.sleep(delay)
+            continue
+        s.update(status="submitted", instance_id=result.id)
+        save(path, s)
+        return
+    s["status"] = "stopped"
+    save(path, s)
 
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--config', default='config.json'); p.add_argument('--apply', action='store_true'); a=p.parse_args()
-    c=json.loads(pathlib.Path(a.config).read_text()); validate(c)
-    if not a.apply:
-        print('Dry run: configuration passes local allowance checks. No cloud calls.'); return
-    if c.get('confirmed_payg_and_zero_cost') is not True:
-        raise SystemExit('Manual PAYG and cost verification required')
-    import oci
-    if not c.get('verified_at_utc'): raise SystemExit('Record current allowance verification timestamp')
-    age=(datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(c['verified_at_utc'])).total_seconds()
-    if not 0 <= age <= 86400: raise SystemExit('Allowance verification expired')
-    cfg=oci.config.from_file(profile_name=c.get('profile','DEFAULT'))
-    identity=oci.identity.IdentityClient(cfg)
-    regions=identity.list_region_subscriptions(cfg['tenancy']).data
-    if not any(r.is_home_region and r.region_name==cfg['region'] for r in regions):
-        raise SystemExit('OCI profile must target home region')
-    client=oci.core.ComputeClient(cfg, retry_strategy=oci.retry.NoneRetryStrategy())
-    network=oci.core.VirtualNetworkClient(cfg)
-    subnet=network.get_subnet(c['subnet_id']).data
-    if subnet.prohibit_public_ip_on_vnic: raise SystemExit('Subnet prohibits public IP')
-    path=pathlib.Path('state.json'); lock=open('worker.lock','a'); fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    s=json.loads(path.read_text()) if path.exists() else {'token':str(uuid.uuid4()),'attempts':0,'status':'ready'}
-    fingerprint=hashlib.sha256(json.dumps(c,sort_keys=True).encode()).hexdigest()
-    if s.get('fingerprint',fingerprint)!=fingerprint: raise SystemExit('Configuration changed; reconcile previous job first')
-    s['fingerprint']=fingerprint
-    if s['status'] in ('submitted','uncertain','stopped'): print(s); return
-    save(path,s)
-    for _ in range(s['attempts'],c['max_attempts']):
-        if (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(c['verified_at_utc'])).total_seconds()>86400: raise SystemExit('Allowance verification expired during retry')
-        instances=oci.pagination.list_call_get_all_results(client.list_instances,c['compartment_id']).data
-        if any(i.lifecycle_state not in ('TERMINATED','TERMINATING') and (i.display_name==c['name'] or (i.freeform_tags or {}).get('oci-auto-vps')==s['token']) for i in instances):
-            s['status']='stopped'; save(path,s); print('Matching instance exists; stopped'); return
-        details=oci.core.models.LaunchInstanceDetails(compartment_id=c['compartment_id'],availability_domain=c['availability_domain'],display_name=c['name'],shape='VM.Standard.A1.Flex',shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(ocpus=c['ocpus'],memory_in_gbs=c['memory_gb']),source_details=oci.core.models.InstanceSourceViaImageDetails(source_type='image',image_id=c['image_id'],boot_volume_size_in_gbs=c['boot_gb'],boot_volume_vpus_per_gb=10),create_vnic_details=oci.core.models.CreateVnicDetails(subnet_id=c['subnet_id'],assign_public_ip=True),metadata={'ssh_authorized_keys':pathlib.Path(c['ssh_public_key_file']).read_text().strip()},freeform_tags={'oci-auto-vps':s['token']})
-        s['attempts']+=1; s['status']='uncertain'; save(path,s)
-        try:
-            result=client.launch_instance(details,opc_retry_token=s['token']).data
-        except oci.exceptions.ServiceError as e:
-            if e.status==429 or (e.status==500 and 'out of host capacity' in e.message.lower()):
-                s['status']='ready'; save(path,s); print('Retryable capacity/rate limit:',s['attempts'],flush=True)
-                if s['attempts'] < c['max_attempts']: time.sleep(min(3600,c['retry_seconds']*2**min(s['attempts']-1,4))+random.uniform(0,30))
-                continue
-            raise
-        s.update(status='submitted',instance_id=result.id); save(path,s); print(json.dumps(s),flush=True)
-        notify('OCI launch accepted; monitoring instance')
-        try:
-            observed=wait(c.get('profile','DEFAULT'),c['compartment_id'],result.id)
-            s['observed']=observed; save(path,s)
-            if observed['status']=='RUNNING' and observed['public_ips']:
-                notify('OCI VPS Running with public IP: '+', '.join(observed['public_ips'])+'; SSH not yet verified')
-        except Exception:
-            print('Read-only monitor failed; inspect with monitor.py',flush=True)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--config", default="config.json")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--reconcile", action="store_true")
+    a = p.parse_args()
+    config_path = pathlib.Path(a.config).resolve()
+    root = config_path.parent
+    c = json.loads(config_path.read_text(encoding="utf-8"))
+    if not a.reconcile:
+        validate(c)
+    if not (a.apply or a.preflight or a.reconcile):
+        print("Dry run: local allowance checks passed. No cloud calls.")
         return
-    s['status']='stopped'; save(path,s)
+    if not a.reconcile:
+        check_allowance(c)
+    profile, public_key = launch_inputs(c, root)
+    import oci
+    # The same configuration directory uses the same lock, regardless of cwd.
+    with (root / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another provisioning or reconciliation process is running") from None
+        cfg = oci.config.from_file(profile_name=profile)
+        path = root / "state.json"
+        if a.reconcile and not path.exists():
+            raise ValueError("No job state to reconcile")
+        s = load_state(path, fingerprint(c, cfg, public_key))
+        client = oci.core.ComputeClient(cfg, retry_strategy=oci.retry.NoneRetryStrategy())
+        network = oci.core.VirtualNetworkClient(cfg)
+        if a.reconcile:
+            print(json.dumps(reconcile(oci, client, c, s, path), indent=2))
+            return
+        if a.apply and s["status"] in TERMINAL:
+            print(json.dumps(summary(s)), flush=True)
+            return
+        preflight(oci, c, cfg, client, network)
+        if a.preflight:
+            print("Read-only OCI preflight passed; pricing, quota, capacity and SSH are not verified.")
+            return
+        details = oci.core.models.LaunchInstanceDetails(
+            compartment_id=c["compartment_id"], availability_domain=c["availability_domain"],
+            display_name=c["name"], shape=SHAPE,
+            shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(
+                ocpus=c["ocpus"], memory_in_gbs=c["memory_gb"]),
+            source_details=oci.core.models.InstanceSourceViaImageDetails(
+                source_type="image", image_id=c["image_id"], boot_volume_size_in_gbs=c["boot_gb"],
+                boot_volume_vpus_per_gb=10),
+            create_vnic_details=oci.core.models.CreateVnicDetails(
+                subnet_id=c["subnet_id"], assign_public_ip=True),
+            metadata={"ssh_authorized_keys": public_key}, freeform_tags={TAG: s["token"]})
+        run_job(oci, c, s, path, client, details)
+        print(json.dumps(summary(s)), flush=True)
+        if s["status"] == "submitted":
+            notify("OCI launch accepted; monitoring instance")
+            try:
+                observed = wait(profile, c["compartment_id"], s["instance_id"],
+                                inspector=lambda _p, compartment, instance: inspect_with_clients(
+                                    oci, client, network, compartment, instance))
+                s["observed"] = observed
+                save(path, s)
+                if observed["status"] == "RUNNING" and observed["public_ips"]:
+                    notify("OCI VPS Running with public IP: " + ", ".join(observed["public_ips"])
+                           + "; SSH not yet verified")
+            except Exception:
+                print("Read-only monitor failed; inspect with monitor.py", flush=True)
 
-if __name__=='__main__': main()
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError) as error:
+        # Never echo arbitrary API bodies or credentials.
+        print("Configuration/state check failed:", type(error).__name__, flush=True)
+        raise SystemExit(1) from None
+    except Exception as error:
+        print("Worker failed:", type(error).__name__, "; inspect state and OCI Console", flush=True)
+        raise SystemExit(1) from None

@@ -6,3 +6,10 @@ oci
 *.key
 config.json
 state.json
+
+.state-*.tmp
+worker.lock
+worker.log
+*.registration
+.venv
+__pycache__

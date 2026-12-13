@@ -10,8 +10,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m compileall -q worker.py dashboard.py notify.py discovery.py monitor.py
+      - run: python -m compileall -q worker.py dashboard.py notify.py discovery.py monitor.py registration.py
       - run: python -m unittest -v
+      - run: python registration.py --self-test
   docker:
     runs-on: ubuntu-latest
     steps:

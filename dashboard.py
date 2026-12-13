@@ -2,7 +2,7 @@
 import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
-from worker import validate
+from worker import check_allowance, launch_inputs, summary
 
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
 ROOT.mkdir(parents=True,exist_ok=True)
@@ -28,11 +28,13 @@ def start():
     with LOCK:
         if PROCESS and PROCESS.poll() is None: raise ValueError("Worker already running")
         config=json.loads((ROOT/"config.json").read_text())
-        validate(config)
-        if config.get("confirmed_payg_and_zero_cost") is not True: raise ValueError("Confirm PAYG and cost in local config first")
-        if read_state().get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
+        check_allowance(config)
+        launch_inputs(config, ROOT)
+        state=read_state()
+        if state.get("status") != "not_started" and state.get("version") != 2: raise ValueError("Legacy state: reconcile in OCI Console before starting")
+        if state.get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
         with (ROOT/"worker.log").open("a") as log:
-            PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+            PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--config",str(ROOT/"config.json"),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
 
 def stop():
     with LOCK:
@@ -53,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=="/": return self.send(200,PAGE,"text/html")
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
         if self.path=="/api/status":
-            return self.send(200,json.dumps({"state":read_state(),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
+            return self.send(200,json.dumps({"state":summary(read_state()),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
         self.send(404,"{}")
     def do_POST(self):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')

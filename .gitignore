@@ -11,3 +11,6 @@ __pycache__/
 data/
 oci/
 worker.log
+
+.state-*.tmp
+*.registration
