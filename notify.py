@@ -4,7 +4,7 @@ from email.message import EmailMessage
 
 def notify(message):
     if os.getenv("SMTP_HOST") and os.getenv("SMTP_TO") and os.getenv("SMTP_FROM"):
-        msg=EmailMessage(); msg["From"]=os.environ["SMTP_FROM"]; msg["To"]=os.environ["SMTP_TO"]; msg["Subject"]="OCI Auto VPS: request submitted"; msg.set_content(message)
+        msg=EmailMessage(); msg["From"]=os.environ["SMTP_FROM"]; msg["To"]=os.environ["SMTP_TO"]; msg["Subject"]="OCI Auto VPS: status update"; msg.set_content(message)
         try:
             with smtplib.SMTP_SSL(os.environ["SMTP_HOST"],int(os.getenv("SMTP_PORT","465")),context=ssl.create_default_context(),timeout=15) as smtp:
                 if os.getenv("SMTP_USER"): smtp.login(os.environ["SMTP_USER"],os.environ["SMTP_PASSWORD"])

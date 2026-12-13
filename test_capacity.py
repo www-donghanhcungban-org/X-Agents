@@ -110,6 +110,19 @@ class WatchTests(unittest.TestCase):
             with self.assertRaises(SystemExit): capacity.watch('c.json', d, 300, max_cycles=1)
 
 class RegionTests(unittest.TestCase):
+    def test_regional_history_counts_rounds_and_rejects_poor_coverage(self):
+        rows = []
+        for i in range(15):
+            for ad in ("A", "B"):
+                rows.append(S("east", ad, "AVAILABLE" if i < 6 else capacity.FULL, i))
+            rows.append(S("west", "C", "ERROR" if i < 4 else "AVAILABLE", i))
+            rows.append(S("old", "C", "AVAILABLE", i+1))
+        history = capacity.stats(rows, now=NOW)["regional_history"]
+        self.assertEqual([x["region"] for x in history if x["ranked"]], ["east"])
+        self.assertEqual(history[0]["positive"], 6)
+        self.assertEqual(history[0]["ratio"], 0.4)
+        self.assertEqual(next(x for x in history if x["region"]=="west")["unknown"], 4)
+
     def test_current_ranking(self):
         def row(region, ad, count, cpu, ram):
             return S(region, ad, 'AVAILABLE', 0, count, ocpu_left=cpu, ram_left=ram, **C)

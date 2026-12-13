@@ -144,6 +144,71 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(self.s["status"], "submitted")
         sleep.assert_called_once()
 
+    def test_wait_is_durable_and_restart_honors_schedule(self):
+        self.client.launch_instance.side_effect = ServiceError(500, 'Out of host capacity')
+        with patch('worker.time.sleep', side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError): self.run_job()
+        saved = worker.load_state(self.path, 'binding')
+        self.assertEqual(saved['status'], 'waiting')
+        self.assertEqual(saved['last_error'], 'out_of_capacity')
+        self.assertGreater(worker.timestamp(saved['next_attempt_at_utc']), worker.utcnow())
+        self.client.launch_instance.reset_mock()
+        with patch('worker.time.sleep', side_effect=InterruptedError) as sleep:
+            with self.assertRaises(InterruptedError):
+                worker.run_job(self.oci, self.c, saved, self.path, self.client, self.details, {})
+        self.assertGreater(sleep.call_args.args[0], 0)
+        self.client.launch_instance.assert_not_called()
+
+    def test_expired_checklist_pauses_before_launch(self):
+        gate = Mock(side_effect=ValueError('expired'))
+        with self.assertRaises(ValueError):
+            worker.run_job(self.oci, self.c, self.s, self.path, self.client, self.details, {}, gate=gate)
+        self.assertEqual(worker.load_state(self.path, 'binding')['status'], 'paused')
+        self.client.launch_instance.assert_not_called()
+
+    def test_checklist_rechecked_after_slow_account_check(self):
+        gate = Mock(side_effect=[None, ValueError('expired')])
+        with self.assertRaises(ValueError):
+            worker.run_job(self.oci, self.c, self.s, self.path, self.client, self.details, {}, gate=gate)
+        self.assertEqual(worker.load_state(self.path, 'binding')['status'], 'paused')
+        self.client.launch_instance.assert_not_called()
+
+    @patch("worker.time.sleep")
+    def test_fast_rotation_and_throttle(self, sleep):
+        self.c.update(fast_wait=True, retry_seconds=120, max_attempts=5,
+                      fallback_ads=["AD-B"])
+        self.details = NS(freeform_tags={worker.TAG: self.s["token"]})
+        seen = []
+        def launch(details, **kw):
+            seen.append((details.availability_domain, kw["opc_retry_token"]))
+            self.assertEqual(details.freeform_tags[worker.TAG], self.s["token"])
+            if len(seen) == 2:
+                error = ServiceError(429, "limit")
+                error.headers = {"Retry-After": "600"}
+                raise error
+            if len(seen) < 4:
+                raise ServiceError(500, "Out of host capacity")
+            return NS(data=NS(id="one"))
+        self.client.launch_instance.side_effect = launch
+        self.run_job()
+        self.assertEqual([a for a, _ in seen], ["test-AD-1", "AD-B", "AD-B", "test-AD-1"])
+        self.assertEqual(seen[0], seen[3])
+        self.assertEqual(seen[1], seen[2])
+        self.assertNotEqual(seen[0][1], seen[1][1])
+        self.assertEqual(sleep.call_args_list[1].args[0], 600)
+        self.assertTrue(120 <= sleep.call_args.args[0] <= 130)
+        self.assertEqual(self.s["status"], "submitted")
+
+    def test_fast_policy_and_binding(self):
+        for extras in (["test-AD-1"], "AD-B", [""], [None]):
+            with self.assertRaises(ValueError):
+                worker.validate(dict(self.c, fallback_ads=extras))
+        with self.assertRaises(ValueError):
+            worker.validate(dict(self.c, fast_wait=True, retry_seconds=119))
+        cfg = dict(tenancy="t", region="home")
+        self.assertNotEqual(worker.fingerprint(self.c, cfg, "key"),
+                            worker.fingerprint(dict(self.c, fallback_ads=["B"]), cfg, "key"))
+
     def test_other_service_error_blocks(self):
         self.client.launch_instance.side_effect = ServiceError(500, "Internal error")
         with self.assertRaises(ServiceError):
@@ -188,6 +253,40 @@ class ProvisioningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.load_state(self.path, "binding")
 
+    def test_prepare_existing_without_launch(self):
+        cfg = dict(tenancy="ocid1.tenancy.oc1..t", region="home")
+        c = dict(self.c, mode="payg", ocpus=2, memory_gb=12, availability_domain="REPLACE",
+                 image_id="REPLACE", subnet_id="REPLACE", compartment_id="REPLACE")
+        path = self.root / "config.json"
+        self.oci.core = Mock()
+        self.oci.identity = Mock()
+        ident = self.oci.identity.IdentityClient.return_value
+        ident.list_region_subscriptions.return_value.data = [NS(is_home_region=True, region_name="home")]
+        ident.list_availability_domains.return_value.data = [NS(name="B"), NS(name="A")]
+        net = self.oci.core.VirtualNetworkClient.return_value
+        subnet = NS(id=self.c["subnet_id"], availability_domain=None,
+                    lifecycle_state="AVAILABLE", prohibit_public_ip_on_vnic=False)
+        net.list_subnets.return_value.data = [subnet]
+        net.get_subnet.return_value.data = subnet
+        cli = self.oci.core.ComputeClient.return_value
+        img = NS(id=self.c["image_id"], lifecycle_state="AVAILABLE", compartment_id=None,
+                 operating_system_version="24.04", display_name="Ubuntu-aarch64", time_created=1)
+        cli.list_images.return_value.data = [img]
+        cli.get_image.return_value.data = img
+        cli.list_image_shape_compatibility_entries.return_value.data = [NS(shape=worker.SHAPE)]
+        with patch("worker.launch_inputs", return_value=("DEFAULT", "key")), patch(
+                "allowance.collect_config", return_value=dict(ocpus=0, memory_gb=0, storage_gb=0)):
+            result = worker.prepare_existing(self.oci, cfg, c, path)
+            self.assertEqual(result["ads"], ["A","B"])
+            prepared = json.loads(path.read_text())
+            self.assertFalse(prepared["confirmed_payg_and_zero_cost"])
+            self.assertTrue(worker.modes.describe(self.root)["ready"])
+            net.list_subnets.return_value.data.append(subnet)
+            with self.assertRaisesRegex(ValueError, "subnet_id"):
+                worker.prepare_existing(self.oci, cfg, c, path)
+            self.assertEqual(json.loads(path.read_text()), prepared)
+        cli.launch_instance.assert_not_called()
+
     def test_preflight_is_read_only_and_rejects_image(self):
         identity = Mock()
         identity.list_region_subscriptions.return_value = NS(data=[NS(is_home_region=True, region_name="home")])
@@ -200,6 +299,10 @@ class ProvisioningTests(unittest.TestCase):
         self.client.list_image_shape_compatibility_entries.return_value = NS(data=[NS(shape=worker.SHAPE)])
         cfg = {"tenancy": "test", "region": "home"}
         worker.preflight(self.oci, self.c, cfg, self.client, network)
+        identity.list_availability_domains.return_value.data.append(NS(name="AD-B"))
+        network.get_subnet.return_value.data.availability_domain = self.c["availability_domain"]
+        with self.assertRaisesRegex(ValueError, "Subnet"):
+            worker.preflight(self.oci, dict(self.c, fallback_ads=["AD-B"]), cfg, self.client, network)
         self.client.list_image_shape_compatibility_entries.return_value = NS(data=[])
         with self.assertRaises(ValueError):
             worker.preflight(self.oci, self.c, cfg, self.client, network)

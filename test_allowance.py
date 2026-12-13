@@ -51,4 +51,13 @@ class RunTests(unittest.TestCase):
         self.prep(); self.cfg.write_text(json.dumps({**C, 'mode': 'payg'}))
         with self.assertRaises(ValueError): allowance.run(self.cfg, self.root, collector=lambda p: NONE)
 
+    def test_refresh_after_completed_check(self):
+        self.prep()
+        allowance.run(self.cfg, self.root, write_config=True, collector=lambda p: NONE)
+        p = modes.load(self.root)
+        p['done']['allowance'] = '2020-01-01T00:00:00+00:00'
+        modes._save(self.root, p)
+        allowance.run(self.cfg, self.root, write_config=True, collector=lambda p: NONE)
+        self.assertNotEqual(modes.load(self.root)['done']['allowance'], '2020-01-01T00:00:00+00:00')
+
 if __name__ == '__main__': unittest.main()

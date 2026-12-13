@@ -1,4 +1,4 @@
-"""Single-host, fail-closed provisioning for an explicitly verified paid tenancy."""
+"""Single-host, fail-closed provisioning for a verified OCI tenancy."""
 import modes
 import argparse
 import base64
@@ -57,10 +57,28 @@ def require_fresh(value, now=None):
         raise ValueError("Verification or retry-token window expired (or in the future)")
 
 
+def domains(c):
+    extra = c.get("fallback_ads", [])
+    if not isinstance(extra, list) or any(
+            not isinstance(ad, str) or not ad.strip() or ad != ad.strip() for ad in extra):
+        raise ValueError("Expected a list of fallback AD names")
+    names = [c["availability_domain"], *extra]
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate availability domain")
+    return names
+
+
 def validate(c):
     if not isinstance(c, dict):
         raise ValueError("Configuration must be a JSON object")
-    for key, (low, high) in LIMITS.items():
+    if type(c.get("fast_wait", False)) is not bool:
+        raise ValueError("Expected boolean fast_wait")
+    if "fallback_ads" in c:
+        domains(c)
+    limits = LIMITS
+    if c.get("fast_wait"):
+        limits = dict(LIMITS, retry_seconds=(120, 3600), max_attempts=(1, 720))
+    for key, (low, high) in limits.items():
         value = c.get(key)
         if type(value) not in (int, float) or not low <= value <= high:
             raise ValueError("Invalid or out-of-policy numeric field: " + key)
@@ -149,6 +167,8 @@ def fingerprint(c, cfg, key):
     # Allowance timestamps and retry settings are not part of the launch request.
     launch = {k: c[k] for k in ("compartment_id", "availability_domain", "subnet_id",
                                 "image_id", "name", "ocpus", "memory_gb", "boot_gb")}
+    if c.get("fallback_ads"):
+        launch["fallback_ads"] = c["fallback_ads"]
     launch.update(tenancy=cfg["tenancy"], region=cfg["region"], shape=SHAPE,
                   ssh_sha256=hashlib.sha256(key.encode()).hexdigest())
     return hashlib.sha256(json.dumps(launch, sort_keys=True).encode()).hexdigest()
@@ -182,8 +202,8 @@ def load_state(path, binding):
         raise ValueError("Legacy or invalid state: reconcile in OCI Console; do not blindly delete it")
     if s.get("fingerprint") != binding:
         raise ValueError("Launch identity changed; reconcile previous job first")
-    if (s.get("status") not in TERMINAL | {"ready"} or type(s.get("attempts")) is not int
-            or not 0 <= s["attempts"] <= 100):
+    if (s.get("status") not in TERMINAL | {"ready", "waiting", "paused"} or type(s.get("attempts")) is not int
+            or not 0 <= s["attempts"] <= 720):
         raise ValueError("Invalid job state; reconcile in OCI Console")
     try:
         if str(uuid.UUID(s["token"])) != s["token"]:
@@ -196,6 +216,8 @@ def load_state(path, binding):
             raise ValueError("Invalid attempt count")
     if s["status"] == "submitted" and not isinstance(s.get("instance_id"), str):
         raise ValueError("Submitted state missing instance ID")
+    if s.get("next_attempt_at_utc") is not None:
+        timestamp(s["next_attempt_at_utc"])
     return s
 
 
@@ -211,12 +233,12 @@ def preflight(oci, c, cfg, client, network):
     if not any(r.is_home_region and r.region_name == cfg["region"] for r in regions):
         raise ValueError("OCI profile must target the tenancy home region")
     ads = pages(identity.list_availability_domains, cfg["tenancy"]).data
-    if not any(a.name == c["availability_domain"] for a in ads):
+    if not set(domains(c)).issubset({a.name for a in ads}):
         raise ValueError("Availability domain not present in selected region")
     subnet = network.get_subnet(c["subnet_id"]).data
     if subnet.lifecycle_state != "AVAILABLE" or subnet.prohibit_public_ip_on_vnic:
         raise ValueError("Subnet is unavailable or prohibits public IP")
-    if subnet.availability_domain and subnet.availability_domain != c["availability_domain"]:
+    if subnet.availability_domain and domains(c) != [subnet.availability_domain]:
         raise ValueError("Subnet availability domain mismatch")
     image = client.get_image(c["image_id"]).data
     if image.lifecycle_state != "AVAILABLE":
@@ -258,11 +280,28 @@ def is_retryable(error):
         error.status == 500 and "out of host capacity" in (error.message or "").lower())
 
 
-def run_job(oci, c, s, path, client, details, cfg):
+def run_job(oci, c, s, path, client, details, cfg, gate=None):
     if s["status"] in TERMINAL:
         return
+    ads = domains(c)
+    ad = s.get("next_ad", ads[0])
+    if ad not in ads:
+        raise ValueError("Saved AD is outside the approved list")
+    if s.get("next_attempt_at_utc"):
+        delay = (timestamp(s["next_attempt_at_utc"]) - utcnow()).total_seconds()
+        if delay > 0:
+            time.sleep(delay)
     for _ in range(s["attempts"], c["max_attempts"]):
-        check_allowance(c)
+        try:
+            check_allowance(c)
+            if gate:
+                gate()
+            if s.get("first_attempt_at_utc"):
+                require_fresh(s["first_attempt_at_utc"])
+        except ValueError:
+            s.update(status="paused", pause_reason="verification_or_token_expired")
+            save(path, s)
+            raise
         tagged, named = matching_instances(oci, client, c, s)
         if tagged or named:
             s["status"] = "stopped"
@@ -271,34 +310,128 @@ def run_job(oci, c, s, path, client, details, cfg):
             return
         verify_plan(oci, cfg, path.parent, c)
         # A slow read-only request must not let stale approval pass the launch gate.
-        check_allowance(c)
-        if s.get("first_attempt_at_utc"):
-            require_fresh(s["first_attempt_at_utc"])
-        else:
+        try:
+            check_allowance(c)
+            if gate:
+                gate()
+            if s.get("first_attempt_at_utc"):
+                require_fresh(s["first_attempt_at_utc"])
+        except ValueError:
+            s.update(status="paused", pause_reason="verification_or_token_expired")
+            save(path, s)
+            raise
+        if not s.get("first_attempt_at_utc"):
             s["first_attempt_at_utc"] = utcnow().isoformat()
         s["attempts"] += 1
-        s["status"] = "uncertain"
+        # Keep the same job tag across ADs, but bind each request token to one payload.
+        token = s["token"]
+        if len(ads) > 1:
+            details.availability_domain = ad
+            if ad != ads[0]:
+                token = str(uuid.uuid5(uuid.UUID(token), ad))
+        s.update(status="uncertain", current_ad=ad)
+        s.pop("next_ad", None)
+        s.pop("next_attempt_at_utc", None)
+        s.pop("pause_reason", None)
         save(path, s)
         try:
             result = client.launch_instance(
-                details, opc_retry_token=s["token"],
+                details, opc_retry_token=token,
                 retry_strategy=oci.retry.NoneRetryStrategy()).data
         except oci.exceptions.ServiceError as error:
             if not is_retryable(error):
                 raise
-            s["status"] = "ready"
-            save(path, s)
-            print("Retryable capacity/rate limit:", s["attempts"], flush=True)
+            throttled = error.status == 429
+            s["last_error"] = "rate_limit" if throttled else "out_of_capacity"
             if s["attempts"] < c["max_attempts"]:
-                delay = min(3600, c["retry_seconds"] * 2 ** min(s["attempts"] - 1, 4)
-                            + random.uniform(0, 30))
+                if not throttled:
+                    ad = ads[(ads.index(ad) + 1) % len(ads)]
+                if c.get("fast_wait") and not throttled:
+                    delay = c["retry_seconds"] + random.uniform(0, 10)
+                else:
+                    delay = min(3600, c["retry_seconds"] * 2 ** min(s["attempts"] - 1, 4)
+                                + random.uniform(0, 30))
+                if throttled:
+                    headers = getattr(error, "headers", None) or {}
+                    retry = headers.get("Retry-After", headers.get("retry-after"))
+                    if retry and str(retry).isdigit():
+                        delay = max(delay, int(retry))
+                s.update(status="waiting", next_ad=ad,
+                         next_attempt_at_utc=(utcnow() + datetime.timedelta(seconds=delay)).isoformat())
+                save(path, s)
+                print("Retryable capacity/rate limit:", s["attempts"], flush=True)
                 time.sleep(delay)
             continue
         s.update(status="submitted", instance_id=result.id)
         save(path, s)
         return
     s["status"] = "stopped"
+    s["pause_reason"] = "attempt_limit"
     save(path, s)
+
+
+def prepare_existing(oci, cfg, c, path):
+    """Discover one home-region target, staging only local files."""
+    import allowance
+    root = path.parent
+    if (root / "state.json").exists():
+        raise ValueError("Existing job: resume or reconcile it before preparing another")
+    mode = c.get("mode")
+    if mode not in modes.MODES:
+        raise ValueError("Select free_tier or payg in config.json")
+    modes.check_shape(c)
+    verify_plan(oci, cfg, root, c)
+    c = dict(c)
+    if c.get("compartment_id") == "REPLACE":
+        c["compartment_id"] = cfg["tenancy"]
+    comp = c["compartment_id"]
+    pages = oci.pagination.list_call_get_all_results
+    client = oci.core.ComputeClient(cfg)
+    network = oci.core.VirtualNetworkClient(cfg)
+    if c.get("subnet_id") == "REPLACE":
+        subnets = [x for x in pages(network.list_subnets, comp).data
+                   if x.lifecycle_state == "AVAILABLE" and x.prohibit_public_ip_on_vnic is False]
+        if len(subnets) != 1:
+            raise ValueError("Set subnet_id explicitly: expected one available public subnet")
+        c["subnet_id"] = subnets[0].id
+    if c.get("availability_domain") == "REPLACE":
+        subnet = network.get_subnet(c["subnet_id"]).data
+        identity = oci.identity.IdentityClient(cfg)
+        ads = sorted(x.name for x in pages(identity.list_availability_domains, cfg["tenancy"]).data)
+        if not ads:
+            raise ValueError("No AD in home region")
+        c["availability_domain"] = subnet.availability_domain or ads[0]
+        if not subnet.availability_domain and not c.get("fallback_ads"):
+            c["fallback_ads"] = ads[1:]
+    if c.get("image_id") == "REPLACE":
+        images = pages(client.list_images, comp, shape=SHAPE, operating_system="Canonical Ubuntu").data
+        candidates = [x for x in images if x.lifecycle_state == "AVAILABLE"
+                      and (x.operating_system_version or "").startswith("24.04")
+                      and "aarch64" in x.display_name.lower() and not x.compartment_id]
+        if not candidates:
+            raise ValueError("Select a compatible Ubuntu ARM image_id explicitly")
+        c["image_id"] = max(candidates, key=lambda x: x.time_created).id
+    _, key = launch_inputs(c, root)
+    preflight(oci, c, cfg, client, network)
+    report = allowance.evaluate(allowance.collect_config(oci, cfg), c)
+    if not report["ok"]:
+        raise ValueError(", ".join(report["problems"]))
+    c.update(report["config_values"], verified_at_utc=utcnow().isoformat(),
+             confirmed_free_tier=False, confirmed_payg_and_zero_cost=False,
+             prepared_target=fingerprint(c, cfg, key))
+    validate(c)
+    save(path, c)
+    progress = modes.select(root, mode)
+    for step, _, kind in modes.MODES[mode]["steps"]:
+        if kind == modes.MANUAL and step not in progress["done"]:
+            modes.complete_manual(root, step)
+    if "allowance" in progress["done"]:
+        modes.refresh_allowance(root)
+    else:
+        modes.complete_auto(root, "allowance")
+    return dict(region=cfg["region"], ads=domains(c), image=c["image_id"],
+                subnet=c["subnet_id"], remaining=report["remaining"],
+                confirm_after_review=modes.MODES[mode]["confirm"])
 
 
 def main():
@@ -307,6 +440,8 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--account-status", action="store_true",
                       help="Check Oracle plan and record a verified Free Tier before upgrading")
+    mode.add_argument("--prepare-existing", action="store_true",
+                      help="Stage an existing account locally without launching")
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--reconcile", action="store_true")
@@ -314,6 +449,16 @@ def main():
     config_path = pathlib.Path(a.config).resolve()
     root = config_path.parent
     c = json.loads(config_path.read_text(encoding="utf-8"))
+    if a.prepare_existing:
+        import oci
+        with (root / "worker.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cfg = oci.config.from_file(profile_name=c.get("profile", "DEFAULT"))
+            try:
+                print(json.dumps(prepare_existing(oci, cfg, c, config_path), indent=2))
+            except ValueError as error:
+                raise SystemExit(str(error)) from None
+        return
     if a.account_status:
         import oci
         cfg = oci.config.from_file(profile_name=c.get("profile", "DEFAULT"))
@@ -345,7 +490,10 @@ def main():
         path = root / "state.json"
         if a.reconcile and not path.exists():
             raise ValueError("No job state to reconcile")
-        s = load_state(path, fingerprint(c, cfg, public_key))
+        binding = fingerprint(c, cfg, public_key)
+        if not a.reconcile and c.get("prepared_target", binding) != binding:
+            raise ValueError("Prepared target changed, review configuration")
+        s = load_state(path, binding)
         client = oci.core.ComputeClient(cfg, retry_strategy=oci.retry.NoneRetryStrategy())
         network = oci.core.VirtualNetworkClient(cfg)
         if a.reconcile:
@@ -371,7 +519,7 @@ def main():
             create_vnic_details=oci.core.models.CreateVnicDetails(
                 subnet_id=c["subnet_id"], assign_public_ip=True),
             metadata={"ssh_authorized_keys": public_key}, freeform_tags={TAG: s["token"]})
-        run_job(oci, c, s, path, client, details, cfg)
+        run_job(oci, c, s, path, client, details, cfg, gate=lambda: modes.gate(root, c))
         print(json.dumps(summary(s)), flush=True)
         if s["status"] == "submitted":
             notify("OCI launch accepted; monitoring instance")

@@ -15,7 +15,9 @@
   "verified_free_storage_gb": 0,
   "confirmed_free_tier": false,
   "confirmed_payg_and_zero_cost": false,
-  "retry_seconds": 300,
-  "max_attempts": 20,
+  "fast_wait": true,
+  "fallback_ads": [],
+  "retry_seconds": 120,
+  "max_attempts": 680,
   "verified_at_utc": ""
 }

@@ -4,6 +4,8 @@ Run: python registration.py --init; edit ~/.config/oci-auto-vps/.env.registratio
 Each run uses a fresh, non-persistent Chromium context. No payment secrets.
 """
 import argparse
+import subprocess
+from notify import notify
 from contextlib import contextmanager
 import csv
 import os
@@ -175,6 +177,11 @@ def fill_page(page, c):
         if not trusted(page.url):
             return filled, review + ['Origin changed; stopped']
         loc = page.get_by_label(label, exact=True)
+        if loc.count() == 0:
+            # A wrapping label can include the text of every nested option.
+            loc = page.get_by_role("combobox", name=label, exact=True)
+            if loc.count() == 0:
+                loc = page.locator("xpath=//label[normalize-space(text())='" + label + "']/select")
         if loc.count() != 1 or not loc.is_visible() or not loc.is_enabled():
             continue
         if loc.evaluate('(e) => e.tagName === \"SELECT\"') is not True:
@@ -210,6 +217,80 @@ def private_session(playwright, *, headless=False):
         browser.close()
 
 
+def form_marker(page):
+    # Revisit a form when controls become usable or delayed select options arrive.
+    controls = page.locator('input:visible,select:visible').evaluate_all(
+        """els => els.slice(0,100).map(e => [e.id,e.name,e.type,e.disabled,e.readOnly,
+             e.getAttribute('aria-label'),e.options ? Array.from(e.options,o=>o.label) : null])""")
+    return hashlib.sha256(json.dumps([urlsplit(page.url).path, controls]).encode()).hexdigest()
+
+
+def assist(ctx, c, automatic, report, minutes):
+    seen, announced = set(), set()
+    last = None
+    deadline = time.monotonic() + minutes * 60
+    while ctx.pages:
+        if automatic and time.monotonic() >= deadline:
+            automatic = False
+            print('Auto-fill timed out. The browser remains open.')
+        if automatic:
+            time.sleep(2)
+        elif input('Enter to fill again, q to close: ').strip().lower() == 'q':
+            return
+        pages = [x for x in ctx.pages if trusted(x.url)]
+        if len(pages) != 1:
+            if ctx.pages and last != 'outside_signup':
+                print('Keep one signup tab open. Other tabs are left untouched.')
+                last = 'outside_signup'
+            continue
+        page = pages[0]
+        try:
+            stage = observe(page)
+            if stage != last:
+                record(stage)
+                print('Observed stage:', stage, flush=True)
+                last = stage
+                if report and stage not in announced and stage in (
+                        'verification', 'payment_review', 'possible_success', 'pending_review', 'rejected'):
+                    announced.add(stage)
+                    notify('OCI signup: ' + stage + '. Review the local browser.')
+            if stage in ('rejected', 'pending_review', 'possible_success'):
+                print('Review Oracle status. No new application will be submitted.')
+                if stage == 'pending_review' and automatic:
+                    continue
+                if input('Enter to keep watching, q to close: ').strip().lower() == 'q':
+                    return stage
+                automatic = False
+                continue
+            if stage in ('payment_review', 'outside_signup'):
+                continue
+            if automatic:
+                marker = (page, form_marker(page))
+                if marker in seen:
+                    continue
+            filled, review = fill_page(page, c)
+            if automatic:
+                seen.add(marker)
+            print('Filled:', ', '.join(filled) or 'none')
+            if review:
+                print('Review:', '; '.join(review))
+        except (EOFError, KeyboardInterrupt):
+            raise
+        except Exception:
+            if ctx.pages:
+                print('Page changed. Check the form before continuing.')
+                automatic = False
+
+
+def setup_vps():
+    from onboarding import setup
+    try:
+        setup(pathlib.Path.cwd(), PRIVATE / 'keys', pathlib.Path.home() / '.oci' / 'config')
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(str(exc) if type(exc) is ValueError else
+                         'Setup stopped. Check local keys, OCI profile, worker output and dependencies.') from None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--env', default=str(PRIVATE / '.env.registration'))
@@ -217,6 +298,9 @@ def main():
     p.add_argument('--check', action='store_true')
     p.add_argument('--self-test', action='store_true')
     p.add_argument('--auto-fill', action='store_true', help='Fill ordinary empty fields once per observed form, for at most 15 minutes')
+    p.add_argument('--auto', action='store_true', help='Assist signup then offer local VPS setup')
+    p.add_argument('--setup-vps', action='store_true', help='Continue after Oracle activation, without signup')
+    p.add_argument('--notify', action='store_true', help='Send stage-only notices via configured channels')
     p.add_argument('--status', action='store_true', help='Read last observed signup stage, without personal data')
     args = p.parse_args()
     if args.self_test:
@@ -224,6 +308,13 @@ def main():
     if args.status:
         print(STATE.read_text() if STATE.exists() else '{"observed_stage":"not_started"}')
         return
+    if args.setup_vps:
+        return setup_vps()
+    if args.auto:
+        import capacity
+        ranked = [x['region'] for x in capacity.load_stats(os.getenv('OCI_DATA_DIR', '.'))['regional_history'] if x['ranked']]
+        if ranked:
+            print('Historical A1 capacity only. Review before selecting a permanent region:', ', '.join(ranked[:3]))
     path = pathlib.Path(args.env)
     if args.init:
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -254,48 +345,11 @@ def main():
             page.goto(SIGNUP, wait_until='domcontentloaded')
             print('Review country and home region in the official form: ' + c['HOME_REGION'])
             print('Enter = fill visible empty ordinary fields; q = close. Complete all submissions and verification yourself.')
-            deadline = time.monotonic() + 900
-            seen = set()
-            last_stage = None
-            while True:
-                if args.auto_fill:
-                    if time.monotonic() >= deadline:
-                        print('Automatic fill session ended; press Enter for manual fill or q to close.')
-                        args.auto_fill = False
-                    else:
-                        time.sleep(2)
-                if not args.auto_fill:
-                    if input('After navigating to the next step, press Enter (or q): ').strip().lower() == 'q': break
-                pages = [x for x in ctx.pages if trusted(x.url)]
-                if len(pages) != 1:
-                    if not args.auto_fill: print('Open exactly one official signup tab before filling.')
-                    continue
-                try:
-                    page = pages[0]
-                    stage = observe(page)
-                    if stage != last_stage:
-                        record(stage)
-                        print('Observed stage (advisory):', stage, flush=True)
-                        last_stage = stage
-                    if stage in ('rejected', 'pending_review', 'possible_success'):
-                        print('No further automatic actions. Review Oracle account status or contact support.')
-                        break
-                    if stage == 'payment_review':
-                        if not args.auto_fill: print('Complete payment only in the official interface.')
-                        continue
-                    if args.auto_fill:
-                        # Only attempt a particular set of visible labels once.
-                        # Do not persist URLs, page content, or entered values.
-                        labels = page.locator('input:visible,select:visible').evaluate_all(
-                            '(els) => els.map(e => [e.id,e.name,e.type]).slice(0,100)')
-                        marker = hashlib.sha256(json.dumps([urlsplit(page.url).path,labels]).encode()).hexdigest()
-                        if marker in seen: continue
-                        seen.add(marker)
-                    filled, review = fill_page(page, c)
-                    print('Filled field names:', ', '.join(filled) or 'none')
-                    print('Review:', '; '.join(review) or 'Check form visually; finish verification manually')
-                except Exception:
-                    print('Form changed or unavailable; review in browser. No retry or submission performed.')
+            outcome = assist(ctx, c, args.auto or args.auto_fill, args.notify, 45 if args.auto else 15)
+    if args.auto and outcome != 'rejected':
+        print('After activation, resume anytime with python registration.py --setup-vps')
+        if input('If activation is confirmed, type SETUP to configure OCI now: ').strip() == 'SETUP':
+            setup_vps()
 
 
 class LocalTests(unittest.TestCase):

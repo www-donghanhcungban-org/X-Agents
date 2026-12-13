@@ -1,6 +1,34 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
 
+## Trợ lý đăng ký trên máy cá nhân
+
+Dùng Linux hoặc macOS có Python, OpenSSL và ssh-keygen. Chạy từ thư mục dự án trên máy có giao diện.
+
+```bash
+python -m pip install -r requirements.txt playwright python-dotenv
+python -m playwright install chromium
+python registration.py --init
+# Điền ~/.config/oci-auto-vps/.env.registration một lần
+python registration.py --auto
+```
+
+Chế độ này hiển thị tối đa ba vùng từ thống kê A1 cục bộ nếu có. Đối chiếu Home Region trước khi gửi vì không đổi được về sau. Trong 45 phút, chương trình theo dõi biểu mẫu và điền ô thông tin thông thường khi trang chuyển bước hoặc danh sách chọn tải xong. Thêm --notify để gửi tên giai đoạn qua SMTP hoặc Telegram đã cấu hình trong môi trường. Bạn thực hiện CAPTCHA, email, mật khẩu, xác minh thanh toán, điều khoản và gửi yêu cầu tại Oracle. Trạng thái trang chỉ là gợi ý. Không lưu cookie, mật khẩu hay thông tin thẻ. Nếu chờ duyệt, sau khi tài khoản hoạt động dùng `python registration.py --setup-vps` để tiếp tục mà không đăng ký lại.
+
+Khi đã kích hoạt, nhập SETUP tại lời nhắc sau khi đóng phiên. Nếu chưa có ~/.oci/config, tải đúng api_public.pem lên phần API Keys trong Console, dán đoạn cấu hình [DEFAULT] vào terminal và kết thúc bằng dòng trống. Khóa API và SSH do công cụ tạo nằm tại ~/.config/oci-auto-vps/keys, không có mật khẩu, quyền 0600. Công cụ kiểm tra fingerprint và không ghi đè profile hoặc khóa cũ. Nếu đã có profile, dùng profile trong config.json hoặc DEFAULT. Khi chưa có config.json, công cụ tạo bản Free Tier có khóa SSH riêng. Với PAYG hãy chuẩn bị config.json và khóa SSH trước theo hướng dẫn dưới đây.
+
+Kiểm tra cấu hình và chi phí, nhập APPLY để bắt đầu chờ. Nhấn Enter để dừng trước khi tạo. Với tác vụ đã có, chạy `python worker.py --apply` để tiếp tục hoặc `python worker.py --reconcile` nếu kết quả chưa rõ.
+
+## Đã có tài khoản OCI
+
+Dùng profile API Key trong ~/.oci/config và khóa SSH công khai. Sao chép config.example.json thành config.json nếu chưa có, điền mode, profile và ssh_public_key_file. Chạy `python worker.py --prepare-existing` hoặc chọn **Chuẩn bị tài khoản đã có**. Cần quyền đọc OSP, Identity, mạng, image và tài nguyên. Công cụ kiểm tra gói và vùng gốc, ghi nhận các bước tài khoản đã xác minh, kiểm tra hạn mức và đặt lại xác nhận chi phí. Chưa có lệnh tạo VPS ở bước này.
+
+Các trường REPLACE dùng compartment gốc, subnet công khai duy nhất và Ubuntu 24.04 ARM mới nhất tương thích. Nếu có nhiều subnet hãy điền subnet_id. AD tự động lấy theo subnet, với subnet cấp vùng sẽ dùng các AD trong vùng gốc. Muốn cố định một AD, điền availability_domain và để fallback_ads trống. Kiểm tra lại cấu hình, đường ra Internet, giá và hạn mức trên Console rồi bật cờ xác nhận được hiển thị. Dùng `python worker.py --apply` để bắt đầu. Nếu đã có state.json, tiếp tục hoặc đối soát tác vụ cũ.
+
+## Vùng tiềm năng
+
+Để khảo sát độc lập, chạy `python capacity.py watch` với profile OCI và config.json, hoặc dùng dịch vụ capacity trong Compose. Xem mục 5 trên dashboard. Quét mọi vùng READY mà tài khoản đã đăng ký dịch vụ. Một lượt dương tính khi có ít nhất một AD báo còn chỗ cho cấu hình đang xem. Xếp theo số lượt dương tính chia tổng số lượt ghi nhận trong 7 ngày, kể cả lượt chưa rõ. Chỉ đề xuất vùng có ít nhất 12 lượt xác định, độ phủ từ 80%, đã có lần còn chỗ và lần đo gần nhất trong 20 phút. Đây là các ngưỡng lọc của X-Agents. Dữ liệu không đo khả năng duyệt tài khoản, không bao gồm vùng chưa đăng ký dịch vụ và không thay đổi vùng tạo máy.
+
 ## Hai chế độ / Two modes
 
 Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free_tier|payg`; đặt cùng giá trị vào `"mode"` trong config.json. Tiến trình lưu ở `progress.json` (đã nằm trong .gitignore). Worker và nút Bắt đầu chỉ chạy khi mọi bước trước "tạo VPS" đã xong.
@@ -90,3 +118,13 @@ python registration.py
 The private configuration is created with mode 0600. Fill the true owner information, confirm eligibility, and supply a verified five-digit postal code or a locally verified official CSV (columns ward,city,postal_code,source). The assistant opens a fresh non-persistent Chromium context and fills recognized empty non-payment fields on the official signup origin when you press Enter. Review the country and permanent home region before submitting. No automatic account submission, payment autofill implementation, email verification, or PAYG upgrade. Complete those steps in the official interface; browser-native payment autofill may be used if available. Never store PAN, CVV, OTP or passwords in dotenv or Git. Closing the assistant discards browser cookies and storage. Existing profiles and private configuration files remain untouched. The form selectors have not been tested on live Oracle pages; custom widgets and changed labels require manual handling. No retries of account creation.
 
 Trình quét thu thập riêng hai cấu hình A1 2/12 và 4/24. Dashboard chọn từng cấu hình. Chỗ trống không chứng minh cấu hình 4/24 được miễn phí. Dashboard đọc dữ liệu từ thư mục dữ liệu cấu hình trên máy dashboard, cần chia sẻ thư mục này để xem dữ liệu từ máy quét khác.
+
+## Waiting for A1 capacity
+
+After the checklist and the read-only preflight, start the worker with `python worker.py --apply` or the dashboard. The example uses fast_wait=true, retry_seconds=120 and max_attempts=680. A fresh job tries immediately via the Python SDK without waiting for the dashboard sampler. Use an OCI API signing key in the local profile (~/.oci/config), never browser cookies or keys in Git. Keep the worker host awake. After an explicit out-of-host-capacity response it waits 120–130 seconds plus API time. HTTP 429 backs off exponentially and honors longer numeric Retry-After values. No parallel launches. Existing configs without fast_wait retain exponential backoff and the five-minute minimum.
+
+For a regional subnet, optionally set `"fallback_ads": ["exact-second-AD-name"]` using discovery.py output. Only list other home-region ADs. All must pass preflight. Capacity rejection rotates to the next AD at the scheduled retry. Throttling stays on the same AD. One stable job tag links distinct per-AD retry tokens. Keep this list unchanged for recovery. An ambiguous response blocks further launches. The saved state includes the next attempt time and a sanitized reason. A restart honors that time; the worker does not start automatically after a container restart. The maximum attempt count remains configurable (up to 100 normally or 720 in fast mode, subject to the 24-hour checks).
+
+The dashboard's **Tạm dừng** stops the process, not an OCI request already sent. Resume with **Bắt đầu** after the process exits. If interrupted during submission, the state is `uncertain`: use **Đối soát OCI** or `python worker.py --reconcile`. Only a single instance with the job's exact tag is adopted; an absent or ambiguous match requires manual OCI Console investigation. Do not delete state or create a fresh job until the earlier submission is resolved.
+
+Checks and retry tokens expire after 24 hours. The worker pauses when checks expire, and an expired token cannot safely be renewed automatically. Pause the worker and rerun the allowance check from the dashboard (or `python allowance.py --write-config`) to refresh a completed checklist before restarting. If the token itself has expired, inspect the earlier request and instance history in OCI before starting any new job. No automatic token rotation, or guarantee of eventual capacity is provided. The lock covers one host and data directory only; do not run independent copies against the same tenancy. The capacity dashboard is informational and does not reserve capacity or trigger launches. Confirm pricing and all resources in OCI; the allowance scan is an estimate and cannot prove zero cost.
