@@ -25,10 +25,10 @@ def _parse(ts):
     return datetime.datetime.fromisoformat(ts)
 
 
-def remaining(sdk, cfg, compartment, ad):
+def remaining(sdk, cfg, compartment, ad, auth):
     """AD-scoped A1 service limits, independent of hardware and free billing."""
     try:
-        client = sdk.limits.LimitsClient(cfg, retry_strategy=sdk.retry.NoneRetryStrategy())
+        client = sdk.limits.LimitsClient(cfg, retry_strategy=sdk.retry.NoneRetryStrategy(), **auth)
         def read(name):
             value = client.get_resource_availability(
                 service_name='compute', limit_name='standard-a1-' + name + '-count',
@@ -48,21 +48,29 @@ def probe(profile, c, sdk=None, now=None):
     if any(type(c[k]) not in (int, float) or not 0 < c[k] <= 1024 for k in ('ocpus', 'memory_gb')):
         raise ValueError('Invalid A1 sampling shape')
     now = (now or modes.now()).isoformat()
-    cfg = sdk.config.from_file(profile_name=profile)
+    auth = {}
+    if c.get('capacity_auth') == 'instance_principal':
+        signer = sdk.auth.signers.InstancePrincipalsSecurityTokenSigner()
+        cfg = {'tenancy': signer.tenancy_id, 'region': signer.region}
+        auth = {'signer': signer}
+    elif c.get('capacity_auth', 'profile') == 'profile':
+        cfg = sdk.config.from_file(profile_name=profile)
+    else:
+        raise ValueError('Unknown capacity_auth')
     tenancy = cfg['tenancy']  # capacity reports are created against the root compartment
     compartment = c.get('compartment_id')
     if not compartment or compartment == 'REPLACE':
         compartment = tenancy
     scope = hashlib.sha256(json.dumps([tenancy, compartment, SHAPE, c['ocpus'], c['memory_gb']]).encode()).hexdigest()
-    regions = sdk.identity.IdentityClient(cfg).list_region_subscriptions(tenancy).data
+    regions = sdk.identity.IdentityClient(cfg, **auth).list_region_subscriptions(tenancy).data
     out = []
     for r in regions:
         if getattr(r, 'status', 'READY') != 'READY': continue
         rcfg = dict(cfg, region=r.region_name)
         base = {'ts': now, 'scope': scope, 'ocpus': c['ocpus'], 'memory_gb': c['memory_gb'], 'region': r.region_name, 'home': bool(r.is_home_region)}
         try:
-            ads = [a.name for a in sdk.identity.IdentityClient(rcfg).list_availability_domains(tenancy).data]
-            compute = sdk.core.ComputeClient(rcfg, retry_strategy=sdk.retry.NoneRetryStrategy())
+            ads = [a.name for a in sdk.identity.IdentityClient(rcfg, **auth).list_availability_domains(tenancy).data]
+            compute = sdk.core.ComputeClient(rcfg, retry_strategy=sdk.retry.NoneRetryStrategy(), **auth)
         except sdk.exceptions.ServiceError as e:
             out.append({**base, 'ad': '*', 'status': 'ERROR', 'error': '%s %s' % (e.status, getattr(e, 'code', ''))}); continue
         except Exception as e:
@@ -71,7 +79,7 @@ def probe(profile, c, sdk=None, now=None):
         if not ads:
             out.append({**base, 'ad': '*', 'status': 'ERROR', 'error': 'No domains'})
         for ad in ads:
-            row = {**base, 'ad': ad, **remaining(sdk, rcfg, compartment, ad)}
+            row = {**base, 'ad': ad, **remaining(sdk, rcfg, compartment, ad, auth)}
             m = sdk.core.models
             details = m.CreateComputeCapacityReportDetails(
                 compartment_id=tenancy, availability_domain=ad,

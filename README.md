@@ -39,6 +39,8 @@ python capacity.py watch --interval 300           # liên tục (tối thiểu 3
 python capacity.py stats                          # chỉ xem thống kê
 docker compose up --build -d dashboard capacity   # tự khởi động lại trừ khi chủ động dừng
 ```
+Trên máy OCI được phân quyền riêng cho việc đo, dùng `{"capacity_auth":"instance_principal","ocpus":2,"memory_gb":12}` làm cấu hình riêng cho capacity.py. Chế độ này dùng danh tính máy thay cho khóa cá nhân, không áp dụng cho worker.py. Quyền cần thiết gồm đọc danh sách vùng, miền khả dụng, hạn mức còn lại và tạo báo cáo dung lượng. Mọi tiến trình có thể dùng danh tính máy sẽ có cùng quyền.
+
 Docker Compose bật quét mặc định sau khi cấu hình. Dùng `docker compose stop capacity` để dừng. Chu kỳ nghỉ 300–330 giây sau mỗi lượt, tăng dần khi lỗi toàn bộ. Bảng vùng tự đọc kết quả mỗi phút khi trang mở và có token. Cần quyền đọc Limits (GetResourceAvailability) cho compartment đã chọn, hoặc tenancy khi chưa đặt compartment. Mỗi AD lấy min(số máy còn chỗ, OCPU còn lại / OCPU yêu cầu, RAM còn lại / RAM yêu cầu), làm tròn xuống. Cộng theo vùng và sắp giảm dần. Không xếp hạng lượt thiếu dữ liệu hoặc quá 20 phút. Đây là ước tính theo hạn mức dịch vụ, chưa xét ổ đĩa, mạng, giá hay khả năng cấp máy thực tế. Không tự đăng ký vùng, không tự tạo VPS. Dùng thư mục dữ liệu riêng cho mỗi tenancy. Giới hạn (cũng hiện trong kết quả):
 
 - Chỉ đo được vùng tenancy đã đăng ký. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ ở vùng gốc, nên `best_for_free_allowance` chỉ xét vùng gốc; vùng khác chỉ hữu ích nếu bạn chấp nhận trả phí (PAYG).
