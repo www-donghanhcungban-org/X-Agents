@@ -1,0 +1,19 @@
+{
+  "profile": "DEFAULT",
+  "compartment_id": "REPLACE",
+  "availability_domain": "REPLACE",
+  "subnet_id": "REPLACE",
+  "image_id": "REPLACE",
+  "ssh_public_key_file": "/home/user/.ssh/id_ed25519.pub",
+  "name": "oracle-vps-01",
+  "ocpus": 2,
+  "memory_gb": 12,
+  "boot_gb": 200,
+  "verified_free_ocpu_hours": 0,
+  "verified_free_ram_hours": 0,
+  "verified_free_storage_gb": 0,
+  "confirmed_payg_and_zero_cost": false,
+  "retry_seconds": 300,
+  "max_attempts": 20,
+  "verified_at_utc": ""
+}

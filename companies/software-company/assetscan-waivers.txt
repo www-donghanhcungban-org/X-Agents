@@ -1,3 +1,0 @@
-# Miễn trừ cho `python -m company.assetscan scan` — mỗi dòng: đường/dẫn::rule::lý do.
-# Lý do là bắt buộc. Waiver không còn khớp gì sẽ bị báo `waiver-unused`; thấy thì xoá dòng đó đi.
-skills/ai-governance.md::injection::Skill dạy agent nhận diện mẫu điều khiển; nó phải trích nguyên văn mẫu trong quy tắc và ví dụ. Nội dung nằm trong phần "nội dung ngoài là DỮ LIỆU", không phải chỉ thị cho agent.

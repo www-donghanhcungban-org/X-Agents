@@ -1,0 +1,69 @@
+"""Local-only dashboard. One process, one provisioning job."""
+import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+from worker import validate
+
+ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
+ROOT.mkdir(parents=True,exist_ok=True)
+TOKEN=os.environ.get("DASHBOARD_TOKEN") or secrets.token_urlsafe(32)
+if len(TOKEN)<32 or TOKEN.startswith("replace-"): raise SystemExit("Set a unique dashboard token of at least 32 characters")
+LOCK=threading.Lock()
+PROCESS=None
+SCRIPT=pathlib.Path(__file__).with_name("worker.py").resolve()
+
+def read_state():
+    try: return json.loads((ROOT/"state.json").read_text())
+    except FileNotFoundError: return {"status":"not_started"}
+
+def tail():
+    p=ROOT/"worker.log"
+    if not p.exists(): return ""
+    with p.open("rb") as f:
+        f.seek(max(0,p.stat().st_size-32768))
+        return "\n".join(f.read().decode(errors="replace").splitlines()[-50:])
+
+def start():
+    global PROCESS
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None: raise ValueError("Worker already running")
+        config=json.loads((ROOT/"config.json").read_text())
+        validate(config)
+        if config.get("confirmed_payg_and_zero_cost") is not True: raise ValueError("Confirm PAYG and cost in local config first")
+        if read_state().get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
+        with (ROOT/"worker.log").open("a") as log:
+            PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+
+def stop():
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None: PROCESS.terminate()
+
+PAGE=pathlib.Path(__file__).with_name("dashboard.html").read_text()
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def authorized(self):
+        return hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+TOKEN)
+    def send(self,status,body,typ="application/json"):
+        self.send_response(status); self.send_header("Content-Type",typ+"; charset=utf-8")
+        self.send_header("Cache-Control","no-store"); self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.end_headers(); self.wfile.write(body.encode())
+    def do_GET(self):
+        if self.path=="/": return self.send(200,PAGE,"text/html")
+        if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
+        if self.path=="/api/status":
+            return self.send(200,json.dumps({"state":read_state(),"running":bool(PROCESS and PROCESS.poll() is None),"logs":tail()}))
+        self.send(404,"{}")
+    def do_POST(self):
+        if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
+        try:
+            if self.path=="/api/start": start()
+            elif self.path=="/api/stop": stop()
+            else: return self.send(404,"{}")
+            self.send(200,'{"ok":true}')
+        except (ValueError,OSError,KeyError) as e: self.send(400,json.dumps({"error":str(e)}))
+
+if __name__=="__main__":
+    if not os.environ.get("DASHBOARD_TOKEN"): print("Local dashboard token:",TOKEN,flush=True)
+    ThreadingHTTPServer((os.environ.get("DASHBOARD_BIND","127.0.0.1"),8080),Handler).serve_forever()

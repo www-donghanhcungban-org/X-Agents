@@ -1,81 +1,13 @@
-.venv/
-__pycache__/
-*.pyc
+config.json
+state.json
+state.tmp
+worker.lock
+*.pem
+*.key
 .env
+__pycache__/
+.venv/
 
-# Cache công cụ và báo cáo coverage do pytest-cov sinh (nhị phân, đổi mỗi lần chạy) — không thuộc lịch sử git
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-.coverage.*
-coverage.xml
-htmlcov/
-
-# software-company: dữ liệu chạy và cấu hình model cá nhân
-companies/software-company/company.sqlite*
-# state của hub chạy trong container (ADR-0014): DB + WAL + artifacts nằm trong var/
-companies/software-company/var/
-companies/software-company/company.artifacts/
-companies/software-company/.worktrees/
-companies/software-company/llm.yaml
-companies/software-company/llm.yaml.bak
-companies/software-company/llm.yaml.bak*
-companies/software-company/llm.yaml.tmp
-
-# đầu ra mô phỏng examples/donghanhcungban_demo.py — `--out` đặt tên gì cũng được, nên bắt cả các tên hay dùng.
-# Thiếu mấy dòng này thì PRD/threat model do model sinh nằm dạng untracked và rất dễ bị `git add` diện rộng
-# quét nhầm vào commit (kèm cả repo khách lồng bên trong).
-companies/software-company/sim-out/
-companies/software-company/real-demo/
-companies/software-company/demo-out/
-
-# SQLite tạm do test sinh
-*.sqlite
-*.sqlite-journal
-# bus chạy WAL: hai file anh em + lease (audit 2026-09-27)
-*.sqlite-wal
-*.sqlite-shm
-*.sqlite.lock
-
-*.sqlite*.bak*
-
-# gateway: token OAuth nằm ngoài cây repo (~/.x-agents/auth/); trong repo chỉ có venv
-platform/gateway/.venv/
-
-# editable install của workspace member + đầu ra `uv build`
-*.egg-info/
-dist/
-build/
-
-# console: token phiên sinh mỗi lần chạy server trực ban (quyền 0600) — không bao giờ commit
-platform/console/.console-token
-# Advisory lock stays on a stable inode; an exited console releases the OS lock.
-platform/console/.console-token.lock
-# Interrupted atomic token publication can leave a private temporary sibling.
-platform/console/.console-token.*.tmp
-# console: log của động cơ do console bật (ADR-0004) — nhật ký chạy, không phải mã nguồn
-platform/console/.engine/
-
-# Claude Code: quyền và cấu hình riêng của từng máy (settings.json dùng chung thì vẫn commit)
-.claude/settings.local.json
-
-# Claude Code: git worktree tạm của agent chạy nền (harness tạo, tự xoá khi agent xong).
-# Commit nhầm nó là commit một bản sao cả repo vào chính repo.
-.claude/worktrees/
-
-# log tiến trình orchestrator (sinh lúc chạy)
-companies/software-company/var/
-companies/keeper/var/
-
-# keeper: dữ liệu chạy (state quan sát/triage) — không commit
-companies/keeper/keeper.sqlite*
-
-# keeper: cấu hình model thật (khoá API / thư mục đăng nhập CLI). Chỉ commit keeper/llm.example.yaml.
-companies/keeper/llm.yaml
-companies/keeper/llm.yaml.bak
-companies/keeper/llm.yaml.bak*
-companies/keeper/llm.yaml.tmp
-
-# X-Templates: trạng thái autopilot cục bộ
-.autopilot/
+data/
+oci/
+worker.log
