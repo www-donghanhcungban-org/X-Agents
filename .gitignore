@@ -12,3 +12,5 @@ __pycache__/
 data/
 oci/
 worker.log
+capacity.jsonl
+capacity.lock

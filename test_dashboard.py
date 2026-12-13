@@ -99,6 +99,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/card?kind=nope")[0], 400)
         self.assertEqual(self.req("GET", "/api/card?kind=credit", token=None)[0], 401)
 
+    def test_capacity_endpoint_empty_has_limitations(self):
+        s, j = self.req_json("GET", "/api/capacity")
+        self.assertEqual((s, j["groups"]), (200, [])); self.assertTrue(j["limitations"])
+        self.assertEqual(self.req("GET", "/api/capacity", token=None)[0], 401)
+
     def test_mode_api_requires_token(self):
         self.assertEqual(self.req("GET", "/api/mode", token=None)[0], 401)
         self.assertEqual(self.req("POST", "/api/allowance", token=None)[0], 401)

@@ -26,6 +26,23 @@ Dashboard (mục 2) có "Kiểm tra loại thẻ" (`GET /api/card?kind=credit|de
 - **Gợi ý thực tế, không phải của Oracle:** số dư khả dụng tối thiểu ≈ 100.000đ (đăng ký) và ≈ 3.000.000đ (nâng PAYG); bật thanh toán quốc tế; kiểm tra hạn mức giao dịch; dùng thẻ vật lý chính chủ, ưu tiên thẻ tín dụng.
 - Không có bảng xếp hạng ngân hàng: không tìm thấy nguồn công khai đáng tin cậy về tỷ lệ từ chối theo ngân hàng, nên công cụ không đưa ra. Dự án cũng không thu thập thống kê về ngân hàng/loại thẻ, dữ liệu chỉ ở máy bạn. Trang Oracle FAQ không đọc được (HTTP 403) và Việt Nam không được nhắc trong các trang đã đọc; kiểm tra lại trên trang đăng ký chính thức.
 
+## Thống kê dung lượng liên tục / Continuous capacity statistics
+
+`capacity.py` lấy mẫu liên tục, chỉ đọc, bằng compute capacity report của OCI (ảnh chụp dung lượng máy chủ, không tạo tài nguyên tính phí) cho đúng shape A1 trong config.json, ở mọi vùng tenancy đã đăng ký và mọi availability domain. Mẫu ghi vào `capacity.jsonl` (giữ 30 ngày), thống kê theo cửa sổ 7 ngày: tỷ lệ có chỗ, số máy trung bình còn dư, lần cuối có chỗ, giờ UTC tốt nhất; chỉ xếp hạng khi đủ 12 mẫu.
+
+```sh
+python capacity.py once --config config.json      # một lượt + in thống kê
+python capacity.py watch --interval 900           # liên tục (tối thiểu 300 giây; chỉ một tiến trình mỗi thư mục)
+python capacity.py stats                          # chỉ xem thống kê
+docker compose --profile monitor up -d capacity   # chạy liên tục trong Docker (tùy chọn, không tự bật)
+```
+Dashboard mục 5 hiển thị kết quả. Giới hạn (cũng hiện trong kết quả):
+
+- Chỉ đo được vùng tenancy đã đăng ký. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ ở vùng gốc, nên `best_for_free_allowance` chỉ xét vùng gốc; vùng khác chỉ hữu ích nếu bạn chấp nhận trả phí (PAYG).
+- Không đo được "vùng nào dễ đăng ký" cho tài khoản chưa tồn tại: không có API công khai, và công cụ không tạo tài khoản hay thử đăng ký để dò.
+- Là ảnh chụp, không bảo đảm khởi chạy thành công; không thay thế `allowance.py` (hạn mức miễn phí còn lại).
+- Cần quyền tạo capacity report (ví dụ `manage compute-capacity-reports` ở cấp tenancy, theo ví dụ trong tài liệu Oracle về PostgreSQL; hãy xác nhận trong IAM). Thiếu quyền sẽ hiện ở mục "Lỗi".
+
 ## Docker (Linux)
 Create data and oci directories, copy config.example.json to data/config.json, copy .env.example to .env and set a strong unique DASHBOARD_TOKEN (openssl rand -hex 32). Place the authorized OCI config and API key in oci/; set key_file in that config to /home/app/.oci/your-key.pem and place the SSH public key in data/ with ssh_public_key_file set to /data/your-key.pub. Grant UID 10001 only the access it needs; never publish those files.
 Run docker compose up --build -d and open http://127.0.0.1:8080. For remote access use SSH port forwarding, not a public dashboard port. Start/Stop requires token. No unattended auto-start after a container restart; inspect state first.

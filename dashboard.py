@@ -3,7 +3,7 @@ import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 from worker import validate
-import modes, payment
+import modes, payment, capacity
 
 ROOT=pathlib.Path(os.environ.get("OCI_DATA_DIR",".")).resolve()
 ROOT.mkdir(parents=True,exist_ok=True)
@@ -61,6 +61,7 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path=="/": return self.send(200,PAGE,"text/html")
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
+        if path=="/api/capacity": return self.send(200,json.dumps(capacity.load_stats(ROOT)))
         if path=="/api/card":
             q=parse_qs(urlsplit(self.path).query)
             try: return self.send(200,json.dumps(payment.assess((q.get("kind") or [""])[0],(q.get("pin") or ["0"])[0]=="1")))
