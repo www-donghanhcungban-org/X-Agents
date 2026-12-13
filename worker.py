@@ -1,6 +1,7 @@
 import argparse, json, pathlib, time, random, uuid, fcntl, hashlib, datetime, math
 from notify import notify
 from monitor import wait
+import modes
 
 
 def save(path, state):
@@ -20,17 +21,28 @@ def validate(c):
         raise ValueError('Invalid retry limits')
 
 
+def verification_age(c):
+    """Seconds since the manual allowance verification; exits cleanly on bad input."""
+    raw=c.get('verified_at_utc')
+    if not raw: raise SystemExit('Record current allowance verification timestamp')
+    try: t=datetime.datetime.fromisoformat(raw)
+    except (TypeError,ValueError): raise SystemExit('verified_at_utc must be an ISO 8601 timestamp')
+    if t.tzinfo is None: raise SystemExit('verified_at_utc must include a timezone, e.g. 2026-01-01T00:00:00+00:00')
+    return (datetime.datetime.now(datetime.timezone.utc)-t).total_seconds()
+
+
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--config', default='config.json'); p.add_argument('--apply', action='store_true'); a=p.parse_args()
     c=json.loads(pathlib.Path(a.config).read_text()); validate(c)
+    try: modes.check_shape(c)
+    except ValueError as e: raise SystemExit(str(e))
     if not a.apply:
-        print('Dry run: configuration passes local allowance checks. No cloud calls.'); return
-    if c.get('confirmed_payg_and_zero_cost') is not True:
-        raise SystemExit('Manual PAYG and cost verification required')
+        print('Dry run: configuration passes local allowance checks. No cloud calls.')
+        print('Mode checklist:', json.dumps(modes.describe('.'),ensure_ascii=False)); return
+    try: modes.gate('.',c)
+    except ValueError as e: raise SystemExit(str(e))
     import oci
-    if not c.get('verified_at_utc'): raise SystemExit('Record current allowance verification timestamp')
-    age=(datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(c['verified_at_utc'])).total_seconds()
-    if not 0 <= age <= 86400: raise SystemExit('Allowance verification expired')
+    if not 0 <= verification_age(c) <= 86400: raise SystemExit('Allowance verification expired')
     cfg=oci.config.from_file(profile_name=c.get('profile','DEFAULT'))
     identity=oci.identity.IdentityClient(cfg)
     regions=identity.list_region_subscriptions(cfg['tenancy']).data
@@ -48,7 +60,7 @@ def main():
     if s['status'] in ('submitted','uncertain','stopped'): print(s); return
     save(path,s)
     for _ in range(s['attempts'],c['max_attempts']):
-        if (datetime.datetime.now(datetime.timezone.utc)-datetime.datetime.fromisoformat(c['verified_at_utc'])).total_seconds()>86400: raise SystemExit('Allowance verification expired during retry')
+        if verification_age(c)>86400: raise SystemExit('Allowance verification expired during retry')
         instances=oci.pagination.list_call_get_all_results(client.list_instances,c['compartment_id']).data
         if any(i.lifecycle_state not in ('TERMINATED','TERMINATING') and (i.display_name==c['name'] or (i.freeform_tags or {}).get('oci-auto-vps')==s['token']) for i in instances):
             s['status']='stopped'; save(path,s); print('Matching instance exists; stopped'); return

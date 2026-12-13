@@ -1,5 +1,21 @@
-# OCI Auto VPS — v0.3 development preview
+# OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, assisted Oracle signup, PAYG checklist, CLI provisioning, Docker Compose and optional SMTP/Telegram notification. No automatic Oracle account submission, verification bypass or mass account creation. Official signup is completed by the account owner. Signup form values stay in the browser; ZIP must be verified by the user. No real personal information in this public repository.
+
+## Hai chế độ / Two modes
+
+Chọn chế độ trong dashboard (mục 2) hoặc `python modes.py select free_tier|payg`; đặt cùng giá trị vào `"mode"` trong config.json. Tiến trình lưu ở `progress.json` (đã nằm trong .gitignore). Worker và nút Bắt đầu chỉ chạy khi mọi bước trước "tạo VPS" đã xong.
+
+| Chế độ | Các bước |
+|---|---|
+| `free_tier` | Đăng ký → Xác minh → Kiểm tra hạn mức → Tạo VPS 2 OCPU / 12 GB |
+| `payg` | Đăng ký → Xác minh → Nâng PAYG → Kiểm tra hạn mức → Tạo VPS |
+
+- **Bước thủ công** (đăng ký, xác minh, nâng PAYG) do chính chủ làm trên Oracle; công cụ chỉ ghi nhận xác nhận (`python modes.py done <bước>` hoặc nút trong dashboard). Phải làm đúng thứ tự.
+- **Kiểm tra hạn mức** (`python allowance.py --write-config`, hoặc nút trong dashboard) chỉ đọc: cộng OCPU/RAM A1 và dung lượng boot+block volume đang có trong các compartment truy cập được (home region), so với mức miễn phí. Thành công thì ghi `verified_free_*` và `verified_at_utc` vào config.json; hiệu lực 24 giờ. Đây là ước tính, không thấy hóa đơn: vẫn đối chiếu trong Console. Không bao giờ tự đặt `confirmed_*`.
+- **Xác nhận cuối** do bạn tự đặt trong config.json: `confirmed_free_tier: true` (free_tier) hoặc `confirmed_payg_and_zero_cost: true` (payg). Config cũ không có `mode` được coi là `payg`.
+- **Mức miễn phí giống nhau ở cả hai chế độ.** Theo trang [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) của Oracle, mọi tenancy nhận 1.500 giờ OCPU + 9.000 giờ GB mỗi tháng cho `VM.Standard.A1.Flex` (= 2 OCPU / 12 GB chạy cả tháng) và tổng 200 GB boot + block volume. Nâng PAYG không làm tăng mức này, phần vượt bị tính phí, nên cả hai chế độ chặn ở 2 OCPU / 12 GB / 200 GB.
+- Máy Always Free nhàn rỗi (7 ngày: CPU p95, mạng và RAM A1 đều dưới 20%) có thể bị Oracle thu hồi. Chưa tìm thấy tài liệu chính thức nói PAYG được miễn trừ; đừng giả định. PAYG cũng không đảm bảo có capacity.
+- Nâng PAYG: Console → Billing → Upgrade and Manage Payment; thẻ có thể bị ủy quyền tạm một khoản và mất 1–2 ngày để hoàn tất. Các con số hạn mức có thể thay đổi, hãy đọc lại trang Oracle trước khi chạy.
 
 ## Docker (Linux)
 Create data and oci directories, copy config.example.json to data/config.json, copy .env.example to .env and set a strong unique DASHBOARD_TOKEN (openssl rand -hex 32). Place the authorized OCI config and API key in oci/; set key_file in that config to /home/app/.oci/your-key.pem and place the SSH public key in data/ with ssh_public_key_file set to /data/your-key.pub. Grant UID 10001 only the access it needs; never publish those files.

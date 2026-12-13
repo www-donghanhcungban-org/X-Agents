@@ -6,3 +6,4 @@ oci
 *.key
 config.json
 state.json
+progress.json
