@@ -1,4 +1,5 @@
-import http.client, json, os, pathlib, tempfile, threading, unittest
+import http.client, importlib.util, json, os, pathlib, stat, tempfile, threading, unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 
 TOKEN = "t" * 40
@@ -12,17 +13,23 @@ import dashboard  # noqa: E402  (reads env at import)
 class DashboardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Safety net: no test may ever touch the real ~/.config/oci-auto-vps
+        _d = pathlib.Path(tempfile.mkdtemp())
+        cls._guard = patch.multiple(dashboard, REG_ENV=_d / ".env.registration", REG_HISTORY=_d / "registration-history.json")
+        cls._guard.start()
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
-        cls.srv.shutdown(); cls.srv.server_close()
+        cls.srv.shutdown(); cls.srv.server_close(); cls._guard.stop()
 
-    def req(self, method, path, token=TOKEN):
+    def req(self, method, path, token=TOKEN, body=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request(method, path, headers={"Authorization": "Bearer " + token} if token else {})
+        h = {"Authorization": "Bearer " + token} if token else {}
+        if body is not None: h["Content-Type"] = "application/json"
+        c.request(method, path, body=json.dumps(body) if body is not None else None, headers=h)
         r = c.getresponse(); body = r.read().decode(); c.close()
         return r.status, r.headers, body
 
@@ -107,6 +114,115 @@ class DashboardTests(unittest.TestCase):
     def test_mode_api_requires_token(self):
         self.assertEqual(self.req("GET", "/api/mode", token=None)[0], 401)
         self.assertEqual(self.req("POST", "/api/allowance", token=None)[0], 401)
+
+    PROFILE = dict(first_name="An", last_name='Nguyen "Van" \\ $HOME', email="an@example.com", phone="0912345678", address1="1 Le Loi",
+                   address2="", ward="Ben Nghe", city="Quan 1", state="Ho Chi Minh", postal_code="70000", account_name="",
+                   home_region="Singapore", owner_confirmed=True)
+
+    def with_reg_env(self):
+        d = tempfile.mkdtemp(); path = pathlib.Path(d) / "cfg" / ".env.registration"
+        self.hist = path.parent / "registration-history.json"
+        both = patch.multiple(dashboard, REG_ENV=path, REG_HISTORY=self.hist)
+        return both, path
+
+    def test_profile_saved_private_and_roundtrips_through_assistant_parser(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            self.assertEqual(self.req("POST", "/api/registration/profile", body=self.PROFILE)[0], 200)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            if importlib.util.find_spec("dotenv"):
+                from dotenv import dotenv_values
+                import registration
+                env = dotenv_values(path, interpolate=False)
+                self.assertEqual(env["OCI_REG_LAST_NAME"], self.PROFILE["last_name"])   # quotes, backslash, $ survive
+                self.assertEqual(registration.prepare(env)["POSTAL_CODE"], "70000")
+            s, _, b = self.req("GET", "/api/registration"); self.assertTrue(json.loads(b)["saved"])
+            self.assertEqual(self.req("POST", "/api/registration/delete")[0], 200)
+            self.assertFalse(path.exists())
+
+    def test_profile_rejects_bad_input_and_writes_nothing(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            bad = [dict(self.PROFILE, owner_confirmed=False), dict(self.PROFILE, email="nope"), dict(self.PROFILE, postal_code="12"),
+                   dict(self.PROFILE, first_name="A\nOCI_REG_COUNTRY=X"), dict(self.PROFILE, address1="x" * 201)]
+            for b in bad:
+                self.assertEqual(self.req("POST", "/api/registration/profile", body=b)[0], 400, b)
+            self.assertFalse(path.exists())
+            self.assertEqual(self.req("POST", "/api/registration/profile", body=[1])[0], 400)
+
+    def test_registration_endpoints_require_token(self):
+        for m, p in (("GET", "/api/registration"), ("POST", "/api/registration/profile"), ("POST", "/api/registration/launch"), ("POST", "/api/registration/delete")):
+            self.assertEqual(self.req(m, p, token=None, body={} if m == "POST" else None)[0], 401)
+
+    def test_launch_requires_saved_profile_and_desktop(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            with patch.object(dashboard, "reg_info", return_value=dict(saved=False, can_launch=False, reason="no display", running=False, stage=None)):
+                s, _, b = self.req("POST", "/api/registration/launch"); self.assertEqual(s, 400); self.assertIn("no display", b)
+            with patch.object(dashboard, "reg_info", return_value=dict(saved=False, can_launch=True, reason=None, running=False, stage=None)):
+                self.assertEqual(self.req("POST", "/api/registration/launch")[0], 400)
+
+    def test_launch_starts_autofill_without_a_terminal(self):
+        ctx, path = self.with_reg_env()
+        with ctx, patch.object(dashboard, "reg_info", return_value=dict(saved=True, can_launch=True, reason=None, running=False, stage=None)), \
+             patch.object(dashboard.subprocess, "Popen") as popen:
+            self.assertEqual(self.req("POST", "/api/registration/launch")[0], 200)
+            argv, kw = popen.call_args[0][0], popen.call_args[1]
+            self.assertIn("--auto-fill", argv); self.assertEqual(argv[argv.index("--env") + 1], str(path))
+            self.assertIs(kw["stdin"], dashboard.subprocess.DEVNULL)
+
+    def history(self):
+        return json.loads(self.req("GET", "/api/registration/history")[2])["entries"]
+
+    def test_history_records_each_save_newest_first_and_dedupes(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            self.assertEqual(self.history(), [])
+            for name in ("An", "Binh", "An"):
+                self.assertEqual(self.req("POST", "/api/registration/profile", body=dict(self.PROFILE, first_name=name))[0], 200)
+            rows = self.history()
+            self.assertEqual([r["fields"]["first_name"] for r in rows], ["An", "Binh"])   # identical content kept once, newest first
+            self.assertNotIn("owner_confirmed", rows[0]["fields"])                          # consent must be given again each time
+            self.assertEqual(stat.S_IMODE(self.hist.stat().st_mode), 0o600)
+
+    def test_history_not_written_for_invalid_profiles(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            self.req("POST", "/api/registration/profile", body=dict(self.PROFILE, email="bad"))
+            self.assertEqual(self.history(), []); self.assertFalse(self.hist.exists())
+
+    def test_history_cap_and_delete_one_and_all(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            for i in range(dashboard.HISTORY_MAX + 3):
+                self.req("POST", "/api/registration/profile", body=dict(self.PROFILE, first_name="N%d" % i))
+            rows = self.history(); self.assertEqual(len(rows), dashboard.HISTORY_MAX)
+            self.assertEqual(rows[0]["fields"]["first_name"], "N%d" % (dashboard.HISTORY_MAX + 2))
+            self.assertEqual(self.req("POST", "/api/registration/history/delete?id=" + rows[1]["id"])[0], 200)
+            self.assertEqual(len(self.history()), dashboard.HISTORY_MAX - 1)
+            self.assertEqual(self.req("POST", "/api/registration/history/delete?id=nope")[0], 400)
+            self.assertEqual(self.req("POST", "/api/registration/history/delete?id=all")[0], 200)
+            self.assertEqual(self.history(), []); self.assertFalse(self.hist.exists())
+
+    def test_deleting_profile_keeps_history_until_deleted_explicitly(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            self.req("POST", "/api/registration/profile", body=self.PROFILE)
+            self.req("POST", "/api/registration/delete")
+            self.assertFalse(path.exists()); self.assertEqual(len(self.history()), 1)
+
+    def test_corrupt_history_is_treated_as_empty(self):
+        ctx, path = self.with_reg_env()
+        with ctx:
+            self.hist.parent.mkdir(parents=True); self.hist.write_text('{"not": "a list"')
+            self.assertEqual(self.history(), [])
+            self.hist.write_text('[1, {"id": "x"}, {"id": "y", "fields": {"first_name": "Ok"}}]')
+            self.assertEqual([r["id"] for r in self.history()], ["y"])
+
+    def test_history_endpoints_require_token(self):
+        self.assertEqual(self.req("GET", "/api/registration/history", token=None)[0], 401)
+        self.assertEqual(self.req("POST", "/api/registration/history/delete?id=all", token=None)[0], 401)
 
     def test_unknown_route(self):
         self.assertEqual(self.req("GET", "/api/nope")[0], 404)

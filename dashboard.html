@@ -1,14 +1,159 @@
-<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OCI Auto VPS</title><style>body{font:16px system-ui;background:#f3f6fa;color:#17283c;margin:0}main{max-width:950px;margin:auto;padding:24px}section{background:white;border:1px solid #dde4ec;border-radius:12px;padding:20px;margin:16px 0}button,input,select{font:inherit;padding:9px;margin:5px;border:1px solid #aab9ca;border-radius:6px}button{cursor:pointer;background:#e4eefc}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf2f8;padding:12px}label{display:block}small{color:#53667d}h2{font-size:20px}</style><main><h1>OCI Auto VPS</h1><section><h2>1. Hỗ trợ đăng ký tài khoản mới</h2><p>Chỉ đăng ký một tài khoản đủ điều kiện, thông tin thật. Dữ liệu dưới đây chỉ ở trình duyệt, không gửi về máy chủ.</p><label>Họ tên <input id="name" autocomplete="name"></label><label>Email <input id="mail" type="email"></label><label>Điện thoại <input id="phone" type="tel"></label><label>Địa chỉ thật <input id="address"></label><label>ZIP Code đã xác minh <input id="zip"></label><label>Home Region ưu tiên <select id="region"><option>Singapore</option><option>Singapore West</option><option>Tokyo</option><option>Osaka</option><option>Seoul</option><option>Region khác được Oracle hỗ trợ</option></select></label><button id="brief">Tạo nội dung điền biểu mẫu</button><pre id="output"></pre><p><a href="https://signup.cloud.oracle.com/" target="_blank" rel="noopener noreferrer">Mở đăng ký Oracle chính thức</a> · <a href="https://cloud.oracle.com/" target="_blank" rel="noopener noreferrer">Oracle Console / PAYG</a></p><p>Chính chủ nhập mật khẩu, thẻ, OTP, CAPTCHA và chấp thuận điều khoản tại Oracle. Không nhập chúng vào công cụ này. Chỉ đổi vùng trước khi tài khoản được khởi tạo nếu vùng không khả dụng. Xác minh ZIP từ nguồn bưu chính chính thức.</p></section><section><h2>2. Chế độ và tiến trình</h2><p>Mỗi bước thủ công do chính chủ thực hiện trên trang chính thức của Oracle; công cụ chỉ ghi nhận bạn đã xác nhận. Phần miễn phí là cùng một mức (2 OCPU / 12 GB / 200 GB) ở cả hai chế độ; dùng vượt mức sẽ bị tính phí.</p><label>Chế độ <select id="mode"><option value="">-- chọn --</option></select></label><ol id="steps"></ol><h3>Kiểm tra loại thẻ trước khi đăng ký</h3><label>Loại thẻ <select id="kind"><option value="credit">Tín dụng (credit) vật lý</option><option value="debit">Ghi nợ (debit) vật lý</option><option value="prepaid">Trả trước (prepaid)</option><option value="virtual">Thẻ ảo (virtual)</option><option value="disposable">Dùng một lần</option></select></label><label><input type="checkbox" id="pin"> Thẻ yêu cầu PIN khi thanh toán</label><button id="card">Kiểm tra thẻ</button><pre id="cardout"></pre><small>Chỉ chọn loại thẻ; không nhập số thẻ, CVV hay OTP vào đây.</small><br><button id="allow">Kiểm tra hạn mức (chỉ đọc)</button><small>Kiểm tra hạn mức cần token bên dưới và OCI profile; kết quả là ước tính, hãy đối chiếu trong Console.</small></section><section><h2>3. Kết nối và tạo VPS</h2><label>Token dashboard <input id="token" type="password" autocomplete="off"></label>
-<button id="account">Kiểm tra Free / PAYG</button><output id="plan"></output>
-<p>Chạy python registration.py để mở phiên ẩn danh. Liên kết trên trang này dùng chế độ trình duyệt hiện tại.</p><p>Điền config.json cục bộ (mode, subnet, image, khóa SSH) và đặt confirmed_free_tier hoặc confirmed_payg_and_zero_cost = true sau khi tự kiểm tra Console. Nút Bắt đầu chỉ mở khi các bước ở mục 2 đã xong.</p><button id="prepare">Chuẩn bị tài khoản đã có</button><button id="start">Bắt đầu</button><button id="stop">Tạm dừng</button><button id="reconcile">Đối soát OCI</button><button id="refresh">Làm mới</button><pre id="prepared"></pre><pre id="status">Chưa kết nối</pre><small>Dừng không xóa VPS đã gửi yêu cầu. Trạng thái submitted không có nghĩa SSH đã sẵn sàng.</small></section><section><h2>4. Nhật ký (50 dòng gần nhất)</h2><pre id="logs"></pre></section><section><h2>5. Thống kê dung lượng theo vùng / AD</h2><p>Lấy mẫu liên tục, chỉ đọc (capacity.py watch). Chỉ gồm các vùng tenancy đã đăng ký; không đo được mức dễ đăng ký của tài khoản chưa tồn tại.</p><label>Cấu hình khảo sát <select id="capshape"><option value="2-12">2 OCPU / 12 GB</option><option value="4-24">4 OCPU / 24 GB</option></select></label><button id="cap">Cập nhật bảng vùng</button>
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OCI Auto VPS</title><style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font:16px/1.5 system-ui,sans-serif;background:#f3f6fa;color:#17283c;margin:0}
+header{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #dde4ec;box-shadow:0 1px 4px #0001}
+.bar{max-width:960px;margin:auto;padding:10px 24px 6px;display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.bar h1{font-size:20px;margin:0}.tok{display:flex;gap:8px;align-items:center;flex:1;min-width:260px;max-width:520px}.tok label{white-space:nowrap;font-weight:600}.tok input{flex:1;min-width:0}
+nav{max-width:960px;margin:auto;padding:0 24px;display:flex;gap:4px;overflow-x:auto}
+nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:10px 14px;font-weight:600;color:#53667d;white-space:nowrap}
+nav button:hover{background:#f3f6fa}nav button[aria-selected=true]{color:#17283c;border-bottom-color:#2f6fdb}
+nav b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#dde4ec;color:#17283c;font-size:13px;margin-right:6px}
+nav button.done b{background:#2e9d5b;color:#fff}
+main{max-width:960px;margin:auto;padding:8px 24px 48px}
+#msg{margin:14px 0 0;padding:10px 14px;border-radius:8px;border:1px solid}#msg.err{background:#fdecec;border-color:#f0b4b4;color:#7a1f1f}#msg.ok{background:#e8f6ee;border-color:#a9d9bc;color:#175a35}
+section{background:#fff;border:1px solid #dde4ec;border-radius:12px;padding:20px 24px;margin:16px 0}
+h2{font-size:20px;margin:0 0 4px}h3{font-size:16px;margin:22px 0 6px;padding-top:16px;border-top:1px solid #e6ecf3}p{margin:6px 0 12px}.lead{color:#53667d;margin-top:0}
+.f{display:grid;grid-template-columns:200px minmax(0,1fr);gap:6px 14px;align-items:center;margin:10px 0}.f>span{font-weight:600}
+.chk{display:flex;gap:8px;align-items:center;margin:10px 0}.chk input{width:auto;margin:0}
+input,select,button{font:inherit;padding:8px 10px;border:1px solid #aab9ca;border-radius:6px;background:#fff;color:inherit;margin:0}input,select{width:100%}
+button{cursor:pointer;background:#e4eefc;width:auto;white-space:nowrap}button:hover:not(:disabled){background:#d3e3fb}button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:#2f6fdb;border-color:#2f6fdb;color:#fff}button.primary:hover:not(:disabled){background:#2559b5}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #2f6fdb;outline-offset:1px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}.next{justify-content:space-between;margin-top:22px;padding-top:16px;border-top:1px solid #e6ecf3}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf2f8;padding:12px;border-radius:8px;margin:10px 0;max-height:360px;overflow:auto;font:14px/1.55 system-ui,'DejaVu Sans',sans-serif}pre:empty{display:none}
+small{color:#53667d;display:block;margin-top:6px}a{color:#1a56c4}
+.note{background:#fff7e0;border:1px solid #ecd58a;border-radius:8px;padding:10px 14px;margin:12px 0}
+ol.steps{list-style:none;padding:0;margin:12px 0;counter-reset:s}
+ol.steps li{counter-increment:s;border:1px solid #dde4ec;border-radius:10px;padding:12px 14px 12px 52px;margin:10px 0;position:relative;background:#fbfcfe}
+ol.steps li::before{content:counter(s);position:absolute;left:14px;top:12px;width:26px;height:26px;border-radius:50%;background:#dde4ec;display:grid;place-items:center;font-weight:700;font-size:14px}
+ol.steps li.done::before{content:"✔";background:#2e9d5b;color:#fff}ol.steps li.cur{border-color:#2f6fdb;background:#f1f6ff}ol.steps li.cur::before{background:#2f6fdb;color:#fff}
+ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0 8px}.links a{margin-right:14px}
+.hist{list-style:none;padding:0;margin:8px 0}.hist li{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid #dde4ec;border-radius:8px;padding:8px 12px;margin:6px 0;background:#fbfcfe}.hist .who{flex:1;min-width:220px}.hist .when{color:#53667d;font-size:14px}.hist button{padding:4px 10px}
+@media(max-width:640px){.f{grid-template-columns:1fr}.bar,main,nav{padding-left:14px;padding-right:14px}}
+</style>
+<header>
+<div class="bar"><h1>OCI Auto VPS</h1><div class="tok"><label for="token">Token dashboard</label><input id="token" type="password" autocomplete="off" placeholder="Dán token từ terminal rồi nhấn Enter"></div></div>
+<nav role="tablist" aria-label="Các bước">
+<button role="tab" id="t-prep" aria-controls="p-prep"><b>1</b>Chuẩn bị</button>
+<button role="tab" id="t-info" aria-controls="p-info"><b>2</b>Thông tin</button>
+<button role="tab" id="t-reg" aria-controls="p-reg"><b>3</b>Đăng ký</button>
+<button role="tab" id="t-vps" aria-controls="p-vps"><b>4</b>Hạn mức &amp; VPS</button>
+<button role="tab" id="t-mon" aria-controls="p-mon"><b>5</b>Giám sát</button>
+</nav>
+</header>
+<main>
+<div id="msg" role="alert" hidden></div>
+
+<section role="tabpanel" id="p-prep">
+<h2>Chuẩn bị trước khi đăng ký</h2><p class="lead">Chọn chế độ và kiểm tra thẻ trước, để không phải làm lại sau.</p>
+<label class="f"><span>Chế độ</span><select id="mode"><option value="">-- chọn chế độ --</option></select></label>
+<p id="modeinfo" class="hint">Free Tier: Đăng ký → Xác minh → Kiểm tra hạn mức → Tạo VPS. PAYG: thêm bước nâng cấp Pay As You Go trước khi kiểm tra hạn mức. Phần miễn phí giống nhau ở cả hai chế độ (2 OCPU / 12 GB / 200 GB); dùng vượt mức sẽ bị tính phí.</p>
+<h3>Kiểm tra loại thẻ</h3>
+<label class="f"><span>Loại thẻ</span><select id="kind"><option value="credit">Tín dụng (credit) vật lý</option><option value="debit">Ghi nợ (debit) vật lý</option><option value="prepaid">Trả trước (prepaid)</option><option value="virtual">Thẻ ảo (virtual)</option><option value="disposable">Dùng một lần</option></select></label>
+<label class="chk"><input type="checkbox" id="pin"> Thẻ yêu cầu PIN khi thanh toán</label>
+<div class="row"><button id="card">Kiểm tra thẻ</button></div><pre id="cardout"></pre>
+<small>Chỉ chọn loại thẻ; không nhập số thẻ, CVV hay OTP vào đây.</small>
+<div class="row next"><span></span><button class="primary" data-go="info">Tiếp tục: Nhập thông tin →</button></div>
+</section>
+
+<section role="tabpanel" id="p-info" hidden>
+<h2>Nhập thông tin đăng ký</h2><p class="lead">Chỉ đăng ký một tài khoản đủ điều kiện, bằng thông tin thật của chính bạn. Nhập một lần, trợ lý sẽ điền giúp vào trang đăng ký chính thức của Oracle; bạn không cần sao chép từng ô.</p>
+<label class="f"><span>Tên (First name)</span><input id="first_name" autocomplete="given-name"></label>
+<label class="f"><span>Họ (Last name)</span><input id="last_name" autocomplete="family-name"></label>
+<label class="f"><span>Email</span><input id="email" type="email" autocomplete="email"></label>
+<label class="f"><span>Điện thoại</span><input id="phone" type="tel" autocomplete="tel" placeholder="0912345678 hoặc +84912345678"></label>
+<label class="f"><span>Địa chỉ (dòng 1)</span><input id="address1"></label>
+<label class="f"><span>Địa chỉ (dòng 2, nếu có)</span><input id="address2"></label>
+<label class="f"><span>Phường / Xã</span><input id="ward"></label>
+<label class="f"><span>Thành phố / Quận</span><input id="city"></label>
+<label class="f"><span>Tỉnh / Thành phố trực thuộc TW</span><input id="state"></label>
+<label class="f"><span>ZIP Code đã xác minh (5 số)</span><input id="postal_code" inputmode="numeric" maxlength="5"></label>
+<label class="f"><span>Cloud Account Name (nếu có)</span><input id="account_name"></label>
+<label class="f"><span>Home Region</span><input id="home_region" list="signup-regions" value="Singapore"></label>
+<datalist id="signup-regions"><option value="Singapore"><option value="Japan East (Tokyo)"><option value="Japan Central (Osaka)"><option value="South Korea Central (Seoul)"></datalist>
+<small>Tên vùng phải khớp đúng danh sách của Oracle; nếu không khớp, trợ lý để bạn tự chọn. Vùng gốc không đổi được sau khi tạo tài khoản và A1 miễn phí chỉ dùng ở vùng gốc. Xác minh ZIP từ nguồn bưu chính chính thức.</small>
+<label class="chk"><input type="checkbox" id="owner"> Tôi là chủ tài khoản, đủ điều kiện và chỉ đăng ký một tài khoản bằng thông tin thật.</label>
+<div class="row"><button id="reg-save">Lưu hồ sơ trên máy này</button><button class="primary" id="reg-launch" disabled>Mở trình duyệt &amp; điền giúp</button><button id="reg-del">Xóa hồ sơ đang dùng</button></div>
+<p id="reg-info" class="hint"></p>
+<h3>Lịch sử đã lưu</h3><p class="hint">Mỗi lần bấm "Lưu hồ sơ" được giữ lại (tối đa 10 lần gần nhất) để bạn điền lại nhanh. Xóa từng mục hoặc toàn bộ bất cứ lúc nào.</p>
+<ul id="hist" class="hist"></ul><div class="row"><button id="hist-clear" disabled>Xóa toàn bộ lịch sử</button></div>
+<div class="note">Hồ sơ chỉ lưu trên máy này (thư mục <code>~/.config/oci-auto-vps/</code>, quyền 0600: hồ sơ đang dùng và lịch sử), không gửi đi đâu và xóa được bằng các nút trên. Trợ lý chỉ điền các ô văn bản thông thường trên trang đăng ký chính thức của Oracle. Mật khẩu, thẻ, OTP, CAPTCHA, chấp thuận điều khoản và nút gửi do bạn tự làm.</div>
+<h3>Không dùng được trợ lý (Docker, không có màn hình)?</h3>
+<div class="row"><button id="brief">Tạo nội dung để dán thủ công</button><button id="copy" disabled>Sao chép</button></div><pre id="output"></pre>
+<div class="row next"><button data-go="prep">← Quay lại</button><button class="primary" data-go="reg">Tiếp tục: Đăng ký →</button></div>
+</section>
+
+<section role="tabpanel" id="p-reg" hidden>
+<h2>Đăng ký và xác minh trên Oracle</h2><p class="lead">Chính chủ thực hiện trên trang chính thức của Oracle; công cụ chỉ ghi nhận bạn đã xác nhận từng bước, theo đúng thứ tự.</p>
+<div id="reg-empty" class="note">Chưa chọn chế độ. Quay lại tab <a href="#prep" data-go="prep">1. Chuẩn bị</a> để chọn Free Tier hoặc PAYG.</div>
+<ol id="steps-reg" class="steps"></ol>
+<small>Chính chủ nhập mật khẩu, thẻ, OTP, CAPTCHA và chấp thuận điều khoản tại Oracle. Không nhập chúng vào công cụ này.</small>
+<div class="row next"><button data-go="info">← Quay lại</button><button class="primary" data-go="vps">Tiếp tục: Hạn mức &amp; VPS →</button></div>
+</section>
+
+<section role="tabpanel" id="p-vps" hidden>
+<h2>Kiểm tra hạn mức và tạo VPS</h2><p class="lead">Kiểm tra hạn mức là chỉ đọc và cho kết quả ước tính; hãy đối chiếu lại trong Console.</p>
+<div class="row"><button id="account">Kiểm tra Free / PAYG</button><output id="plan"></output>
+<button id="prepare">Chuẩn bị tài khoản đã có</button></div>
+<pre id="prepared"></pre><div id="vps-lock" class="note" hidden>Hoàn thành các bước ở tab <a href="#reg" data-go="reg">3. Đăng ký</a> trước.</div>
+<ol id="steps-vps" class="steps"></ol>
+<div class="row"><button id="allow" disabled>Kiểm tra hạn mức (chỉ đọc)</button></div>
+<p class="hint">Trước khi bấm Bắt đầu: điền <code>config.json</code> cục bộ (mode, subnet, image, khóa SSH) và đặt <code>confirmed_free_tier</code> hoặc <code>confirmed_payg_and_zero_cost</code> = true sau khi tự kiểm tra Console.</p>
+<div class="row"><button class="primary" id="start" disabled>Bắt đầu tạo VPS</button><button id="stop">Tạm dừng</button><button id="reconcile">Đối soát OCI</button><pre id="review"></pre><button id="refresh">Làm mới</button></div>
+<pre id="status">Chưa kết nối: nhập token ở thanh trên.</pre>
+<small>Dừng không xóa VPS đã gửi yêu cầu. Trạng thái submitted không có nghĩa SSH đã sẵn sàng.</small>
+<div class="row next"><button data-go="reg">← Quay lại</button><button data-go="mon">Giám sát →</button></div>
+</section>
+
+<section role="tabpanel" id="p-mon" hidden>
+<h2>Giám sát</h2>
+<h3 style="border:0;padding:0">Nhật ký (50 dòng gần nhất)</h3><pre id="logs"></pre><small id="nologs">Chưa có nhật ký.</small>
+<h3>Thống kê dung lượng theo vùng / AD</h3><p class="hint">Lấy mẫu liên tục, chỉ đọc (<code>capacity.py watch</code>). Chỉ gồm các vùng tenancy đã đăng ký; không đo được mức dễ đăng ký của tài khoản chưa tồn tại.</p>
+<label>Cấu hình khảo sát <select id="capshape"><option value="2-12">2 OCPU / 12 GB</option><option value="4-24">4 OCPU / 24 GB</option></select></label><button id="cap">Cập nhật bảng vùng</button>
 <p id="fresh" role="status">Nhập token để xem số liệu.</p>
 <div style="overflow:auto"><table style="width:100%;text-align:left;border-spacing:10px">
 <thead><tr><th>Vùng</th><th>AD có chỗ và đủ quota</th><th>Trần theo CPU/RAM</th><th>VPS ước tính</th><th>AD tốt nhất</th><th>AD đã đo</th></tr></thead>
 <tbody id="regions"></tbody></table></div>
-<small>Trần hạn mức không phải số máy có sẵn hoặc miễn phí. Chưa trừ ổ đĩa hoặc tính phí. Dấu — là chưa đủ dữ liệu.</small><h3>Vùng tiềm năng cho VPS ARM · 7 ngày</h3><small>Tỷ lệ lượt đo có ít nhất một AD còn chỗ. Cần 12 lượt đo được, ít nhất 80% dữ liệu xác định và lần đo gần nhất trong 20 phút. Không phản ánh tỷ lệ duyệt tài khoản. Chỉ tạo VPS ở vùng gốc.</small><pre id="potential"></pre><pre id="capout"></pre></section></main><script>const el=id=>document.getElementById(id);el('brief').onclick=()=>{el('output').textContent=['Full name: '+el('name').value,'Email: '+el('mail').value,'Phone: '+el('phone').value,'Billing address: '+el('address').value,'Postal code: '+el('zip').value,'Country: Vietnam','Account type: Individual','Home region: '+el('region').value].join('\n')};async function call(path,method='GET'){const r=await fetch('/api/'+path,{method,headers:{Authorization:'Bearer '+el('token').value}});const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}async function refresh(){try{const j=await call('status');el('status').textContent=JSON.stringify({running:j.running,...j.state},null,2);el('logs').textContent=j.logs}catch(e){el('status').textContent=e.message}}for(const action of ['start','stop'])el(action).onclick=async()=>{if(action==='start'&&!confirm('Đã kiểm tra hạn mức, giá và chi phí trong Console, và xác nhận trong config.json?'))return;try{await call(action,'POST');await refresh()}catch(e){el('status').textContent=e.message}};el('reconcile').onclick=async()=>{try{const j=await call('reconcile','POST');await refresh();el('status').textContent+='\nĐối soát: '+JSON.stringify(j)}catch(e){el('status').textContent=e.message}};el('refresh').onclick=async()=>{await refresh();await loadMode()};setInterval(()=>{if(el('token').value)refresh()},5000);async function loadMode(){try{const j=await call('mode');const sel=el('mode');if(sel.options.length<2)for(const k in j.modes){const o=document.createElement('option');o.value=k;o.textContent=j.modes[k];sel.append(o)}sel.value=j.mode||'';const ol=el('steps');ol.replaceChildren();for(const st of j.steps){const li=document.createElement('li');li.textContent=(st.done?'✔ ':st.current?'▶ ':'')+st.title+' ';if(st.kind==='manual'&&st.current){const b=document.createElement('button');b.textContent='Tôi đã hoàn thành';b.onclick=async()=>{try{await call('step?id='+encodeURIComponent(st.id),'POST');await loadMode()}catch(e){el('status').textContent=e.message}};li.append(b)}ol.append(li)}}catch(e){el('status').textContent=e.message}}
-el('mode').onchange=async()=>{if(!el('mode').value)return;try{await call('mode?mode='+encodeURIComponent(el('mode').value),'POST');await loadMode()}catch(e){el('status').textContent=e.message}};
-el('allow').onclick=async()=>{el('status').textContent='Đang kiểm tra hạn mức...';try{const j=await call('allowance','POST');el('status').textContent=JSON.stringify(j,null,2);await loadMode()}catch(e){el('status').textContent=e.message}};
-el('card').onclick=async()=>{try{const j=await call('card?kind='+el('kind').value+'&pin='+(el('pin').checked?1:0));const tag={oracle:'[Oracle]',reported:'[chưa có trong tài liệu Oracle đã đọc]',practical:'[gợi ý]'};const v={ok:'PHÙ HỢP',conditional:'CÓ ĐIỀU KIỆN',avoid:'NÊN TRÁNH'}[j.verdict];el('cardout').textContent=[v,...j.reasons.map(r=>'• '+r.text+' '+tag[r.source]),'','Nhắc:',...j.reminders.map(r=>'• '+r.text+' '+tag[r.source]),'','Tạm giữ khi đăng ký: '+j.holds_usd.signup+' USD; khi nâng PAYG: '+j.holds_usd.payg_upgrade+' USD.','Số dư khả dụng gợi ý (không phải của Oracle): '+j.suggested_balance_vnd.signup.toLocaleString('vi-VN')+'đ / '+j.suggested_balance_vnd.payg_upgrade.toLocaleString('vi-VN')+'đ.'].join('\n')}catch(e){el('cardout').textContent=e.message}};
+<small>Trần hạn mức không phải số máy có sẵn hoặc miễn phí. Chưa trừ ổ đĩa hoặc tính phí. Dấu — là chưa đủ dữ liệu.</small><h3>Vùng tiềm năng cho VPS ARM · 7 ngày</h3><small>Tỷ lệ lượt đo có ít nhất một AD còn chỗ. Cần 12 lượt đo được, ít nhất 80% dữ liệu xác định và lần đo gần nhất trong 20 phút. Không phản ánh tỷ lệ duyệt tài khoản. Chỉ tạo VPS ở vùng gốc.</small><pre id="potential"></pre><pre id="capout"></pre>
+</section>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const TABS=['prep','info','reg','vps','mon'];
+const HINT={
+ register:['Bấm "Mở trình duyệt & điền giúp" ở tab 2 (hoặc mở trang đăng ký và dán thông tin). Bạn tự nhập mật khẩu, thẻ, OTP, CAPTCHA và bấm gửi tại Oracle.',[['Mở đăng ký Oracle','https://signup.cloud.oracle.com/']]],
+ verify:['Làm theo email và SMS của Oracle. Oracle tạm giữ khoảng 1 USD trên thẻ để xác minh (không phải phí; ngân hàng quyết định khi nào hoàn lại).',[['Oracle Console','https://cloud.oracle.com/']]],
+ upgrade_payg:['Console → Billing → Upgrade and Manage Payment. Thẻ có thể bị ủy quyền tạm 100 USD và việc nâng cấp mất 1–2 ngày. Dùng vượt phần miễn phí sẽ bị tính phí.',[['Oracle Console','https://cloud.oracle.com/']]],
+ allowance:['Kiểm tra A1 OCPU/RAM và dung lượng ổ đang dùng so với phần miễn phí (chỉ đọc). Hiệu lực 24 giờ.',[]],
+ provision:['Tạo máy A1 2 OCPU / 12 GB. Cần config.json đã điền và xác nhận chi phí.',[]]};
+let mt,last='',state={mode:null,manualDone:false,ready:false};
+function msg(t,ok){const m=el('msg');m.textContent=t||'';m.className=ok?'ok':'err';m.hidden=!t;clearTimeout(mt);if(t&&ok)mt=setTimeout(()=>{m.hidden=true},6000)}
+function show(t,keep){if(!TABS.includes(t))t='prep';for(const k of TABS){el('p-'+k).hidden=k!==t;const b=el('t-'+k);b.setAttribute('aria-selected',k===t);b.tabIndex=k===t?0:-1}history.replaceState(null,'','#'+t);if(!keep)window.scrollTo(0,0);if((t==='mon'||t==='vps')&&el('token').value)refresh();if(t==='info'&&el('token').value){regInfo();loadHist(true)}}
+for(const k of TABS)el('t-'+k).onclick=()=>show(k);
+document.addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g){e.preventDefault();show(g.dataset.go)}});
+document.querySelector('nav').addEventListener('keydown',e=>{const i=TABS.findIndex(k=>el('t-'+k).getAttribute('aria-selected')==='true');const n=e.key==='ArrowRight'?i+1:e.key==='ArrowLeft'?i-1:-1;if(n>=0&&n<TABS.length){show(TABS[n],true);el('t-'+TABS[n]).focus()}});
+async function call(path,method='GET'){if(!el('token').value)throw Error('Nhập token ở thanh trên cùng trước.');const r=await fetch('/api/'+path,{method,headers:{Authorization:'Bearer '+el('token').value}});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===401?'Token không đúng.':(j.error||r.status));return j}
+function stepItem(st){const li=document.createElement('li');li.className=st.done?'done':st.current?'cur':'wait';const t=document.createElement('div');t.className='st';t.textContent=st.title;li.append(t);
+ const h=HINT[st.id];if(h){const p=document.createElement('div');p.className='hint';p.textContent=h[0];li.append(p);if(h[1].length&&!st.done){const d=document.createElement('div');d.className='links';for(const[x,u]of h[1]){const a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener noreferrer';a.textContent=x+' ↗';d.append(a)}li.append(d)}}
+ if(st.kind==='manual'&&st.current){const b=document.createElement('button');b.className='primary';b.textContent='Tôi đã hoàn thành bước này';b.onclick=async()=>{try{await call('step?id='+encodeURIComponent(st.id),'POST');msg('Đã ghi nhận.',true);await loadMode(true)}catch(e){msg(e.message)}};li.append(b)}
+ return li}
+function render(j){const man=j.steps.filter(s=>s.kind==='manual'),auto=j.steps.filter(s=>s.kind!=='manual');
+ state={mode:j.mode,manualDone:!!j.mode&&man.every(s=>s.done),ready:j.ready};
+ const sel=el('mode');if(sel.options.length<2)for(const k in j.modes){const o=document.createElement('option');o.value=k;o.textContent=j.modes[k];sel.append(o)}sel.value=j.mode||'';
+ el('reg-empty').hidden=!!j.mode;el('steps-reg').replaceChildren(...man.map(stepItem));el('steps-vps').replaceChildren(...auto.map(stepItem));
+ el('vps-lock').hidden=state.manualDone||!j.mode;el('allow').disabled=!state.manualDone;el('start').disabled=!j.ready;
+ el('t-prep').classList.toggle('done',!!j.mode);el('t-reg').classList.toggle('done',state.manualDone);el('t-vps').classList.toggle('done',auto.length>0&&auto.every(s=>s.done))}
+async function loadMode(force){try{const j=await call('mode');const s=JSON.stringify(j);if(force||s!==last){last=s;render(j)}return j}catch(e){if(force)msg(e.message)}}
+async function refresh(){try{const j=await call('status');el('status').textContent=JSON.stringify({running:j.running,...j.state},null,2);el('logs').textContent=j.logs;el('nologs').hidden=!!j.logs}catch(e){el('status').textContent=e.message}}
+el('mode').onchange=async()=>{if(!el('mode').value)return;try{await call('mode?mode='+encodeURIComponent(el('mode').value),'POST');msg('Đã chọn chế độ. Có thể sang bước tiếp theo.',true);await loadMode(true)}catch(e){msg(e.message);await loadMode(true)}};
+el('allow').onclick=async()=>{msg('');el('status').textContent='Đang kiểm tra hạn mức...';try{const j=await call('allowance','POST');el('status').textContent=JSON.stringify(j,null,2);msg('Hạn mức đạt. Có thể bắt đầu sau khi xác nhận trong config.json.',true);await loadMode(true)}catch(e){el('status').textContent=e.message;msg('Kiểm tra hạn mức chưa đạt: '+e.message.split('\n').pop().slice(0,200))}};
+for(const a of ['start','stop'])el(a).onclick=async()=>{if(a==='start'&&!confirm('Đã kiểm tra hạn mức, giá và chi phí trong Console, và xác nhận trong config.json?'))return;try{await call(a,'POST');msg(a==='start'?'Worker đã khởi chạy; theo dõi ở khung trạng thái và tab Giám sát.':'Đã yêu cầu dừng.',true);await refresh();await loadMode(true)}catch(e){msg(e.message)}};
+el('refresh').onclick=async()=>{await refresh();await loadMode(true)};
+el('card').onclick=async()=>{try{const j=await call('card?kind='+el('kind').value+'&pin='+(el('pin').checked?1:0));const tag={oracle:'[Oracle]',reported:'[chưa có trong tài liệu Oracle đã đọc]',practical:'[gợi ý]'};const v={ok:'PHÙ HỢP',conditional:'CÓ ĐIỀU KIỆN',avoid:'NÊN TRÁNH'}[j.verdict];el('cardout').textContent=[v,...j.reasons.map(r=>'• '+r.text+' '+tag[r.source]),'','Nhắc:',...j.reminders.map(r=>'• '+r.text+' '+tag[r.source]),'','Tạm giữ khi đăng ký: '+j.holds_usd.signup+' USD; khi nâng PAYG: '+j.holds_usd.payg_upgrade+' USD.','Số dư khả dụng gợi ý (không phải của Oracle): '+j.suggested_balance_vnd.signup.toLocaleString('vi-VN')+'đ / '+j.suggested_balance_vnd.payg_upgrade.toLocaleString('vi-VN')+'đ.'].join('\n')}catch(e){msg(e.message)}};
+el('reconcile').onclick=async()=>{
+ try {el('review').textContent=JSON.stringify(await call('reconcile','POST'),null,2);await refresh();await loadMode(true)}
+ catch(e){msg(e.message)}
+};
 el('account').onclick=async()=>{
   try{el('plan').textContent=(await call('account','POST')).stage}
   catch(e){el('plan').textContent=e.message}
@@ -54,10 +199,36 @@ el('cap').onclick=async()=>{
     el('capout').textContent=e.message;
   }
 };
-el('capshape').onchange=()=>{capRequest++;el('regions').replaceChildren();el('capout').textContent='';el('cap').click()};
+el('capshape').onchange=()=>{capRequest++;el('potential').textContent='';el('regions').replaceChildren();el('capout').textContent='';el('cap').click()};
 el('token').addEventListener('input',()=>{
-  capRequest++;el('regions').replaceChildren();el('capout').textContent='';
+  capRequest++;el('potential').textContent='';el('regions').replaceChildren();el('capout').textContent='';
   el('plan').textContent='';el('fresh').textContent='Nhấn Cập nhật bảng vùng';
 });
 setInterval(()=>{if(el('token').value&&!document.hidden)el('cap').click()},60000);
+const F=['first_name','last_name','email','phone','address1','address2','ward','city','state','postal_code','account_name','home_region'];
+const profile=()=>({...Object.fromEntries(F.map(k=>[k,el(k).value])),owner_confirmed:el('owner').checked});
+async function post(path,body){if(!el('token').value)throw Error('Nhập token ở thanh trên cùng trước.');const r=await fetch('/api/'+path,{method:'POST',headers:{Authorization:'Bearer '+el('token').value,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===401?'Token không đúng.':(j.error||r.status));return j}
+async function regInfo(){try{const j=await call('registration');el('reg-launch').disabled=!(j.saved&&j.can_launch);const t=[j.saved?'Đã lưu hồ sơ.':'Chưa lưu hồ sơ.'];if(j.reason)t.push(j.reason);if(j.running)t.push('Trợ lý đang chạy: làm tiếp trong cửa sổ Chromium vừa mở.');if(j.stage&&j.stage!=='not_started')t.push('Giai đoạn quan sát được (chỉ tham khảo): '+j.stage+'.');el('reg-info').textContent=t.join(' ')}catch(e){el('reg-info').textContent=e.message}}
+el('reg-save').onclick=async()=>{try{await post('registration/profile',profile());msg('Đã lưu hồ sơ và thêm vào lịch sử.',true);await regInfo();await loadHist()}catch(e){msg(e.message)}};
+el('reg-launch').onclick=async()=>{try{await post('registration/launch');msg('Đã mở Chromium với trang đăng ký chính thức. Điền các bước còn lại tại đó; quay lại tab 3 khi xong.',true);await regInfo()}catch(e){msg(e.message)}};
+el('reg-del').onclick=async()=>{if(!confirm('Xóa hồ sơ đã lưu trên máy này?'))return;try{await post('registration/delete');msg('Đã xóa hồ sơ.',true);await regInfo()}catch(e){msg(e.message)}};
+
+let prefilled=false;
+function fill(f){for(const k of F)el(k).value=f[k]||'';el('owner').checked=false}
+async function loadHist(auto){try{const j=await call('registration/history');const ul=el('hist');ul.replaceChildren();el('hist-clear').disabled=!j.entries.length;
+ if(!j.entries.length){const li=document.createElement('li');li.textContent='Chưa có lịch sử.';ul.append(li)}
+ for(const r of j.entries){const f=r.fields,li=document.createElement('li'),w=document.createElement('div');w.className='who';
+  const n=document.createElement('div');n.textContent=[f.first_name,f.last_name].filter(Boolean).join(' ')+' · '+f.email+(f.state?' · '+f.state:'');const d=document.createElement('div');d.className='when';d.textContent=new Date(r.saved_at).toLocaleString('vi-VN');w.append(n,d);
+  const a=document.createElement('button');a.textContent='Điền lại';a.onclick=()=>{fill(f);msg('Đã điền lại vào form. Hãy tick xác nhận chủ tài khoản trước khi lưu.',true)};
+  const x=document.createElement('button');x.textContent='Xóa';x.onclick=async()=>{try{await post('registration/history/delete?id='+encodeURIComponent(r.id));await loadHist()}catch(e){msg(e.message)}};
+  li.append(w,a,x);ul.append(li)}
+ if(auto&&!prefilled&&j.entries.length&&!el('first_name').value&&!el('email').value){prefilled=true;fill(j.entries[0].fields);msg('Đã điền lại từ lần lưu gần nhất ('+new Date(j.entries[0].saved_at).toLocaleString('vi-VN')+').',true)}}catch(e){el('hist').textContent=e.message}}
+el('hist-clear').onclick=async()=>{if(!confirm('Xóa toàn bộ lịch sử đã lưu trên máy này?'))return;try{await post('registration/history/delete?id=all');msg('Đã xóa toàn bộ lịch sử.',true);await loadHist()}catch(e){msg(e.message)}};
+el('brief').onclick=()=>{const v=k=>el(k).value;el('output').textContent=['Full name: '+v('first_name')+' '+v('last_name'),'Email: '+v('email'),'Phone: '+v('phone'),'Billing address: '+[v('address1'),v('address2'),v('ward'),v('city'),v('state')].filter(Boolean).join(', '),'Postal code: '+v('postal_code'),'Country: Vietnam','Account type: Individual','Home region: '+v('home_region')].join('\n');el('copy').disabled=false};
+el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('output').textContent);msg('Đã sao chép. Dán vào biểu mẫu Oracle rồi xóa khỏi clipboard.',true)}catch(e){msg('Không sao chép được; hãy chọn và sao chép thủ công.')}};
+const fm=location.hash.match(/^#token=([\w-]+)/);if(fm){sessionStorage.setItem('tok',fm[1]);history.replaceState(null,'',location.pathname)}
+el('token').value=sessionStorage.getItem('tok')||'';
+el('token').onchange=async()=>{sessionStorage.setItem('tok',el('token').value);const j=await loadMode(true);await refresh();regInfo();if(j&&!location.hash)show(!j.mode?'prep':state.manualDone?'vps':'reg')};
+setInterval(()=>{if(el('token').value){refresh();loadMode()}},5000);
+(async()=>{const h=location.hash.slice(1);show(TABS.includes(h)?h:'prep',true);if(el('token').value){const j=await loadMode(true);await refresh();if(j&&!TABS.includes(h)&&j.mode)show(state.manualDone?'vps':'reg',true)}})();
 </script></html>

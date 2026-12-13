@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import stat
+import sys
 import unittest
 import json
 import time
@@ -345,8 +346,19 @@ def main():
             page.goto(SIGNUP, wait_until='domcontentloaded')
             print('Review country and home region in the official form: ' + c['HOME_REGION'])
             print('Enter = fill visible empty ordinary fields; q = close. Complete all submissions and verification yourself.')
-            outcome = assist(ctx, c, args.auto or args.auto_fill, args.notify, 45 if args.auto else 15)
-    if args.auto and outcome != 'rejected':
+            try:
+                outcome = assist(ctx, c, args.auto or args.auto_fill, args.notify, 45 if args.auto else 15)
+            except EOFError:
+                # Dashboard launches with stdin closed. Pump browser events until the owner exits.
+                from playwright.sync_api import Error
+                while ctx.pages:
+                    try:
+                        ctx.pages[0].wait_for_timeout(500)
+                    except Error:
+                        if not ctx.browser.is_connected():
+                            break
+                return
+    if args.auto and sys.stdin.isatty() and outcome != 'rejected':
         print('After activation, resume anytime with python registration.py --setup-vps')
         if input('If activation is confirmed, type SETUP to configure OCI now: ').strip() == 'SETUP':
             setup_vps()
