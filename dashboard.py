@@ -85,4 +85,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=="__main__":
     if not os.environ.get("DASHBOARD_TOKEN"): print("Local dashboard token:",TOKEN,flush=True)
-    ThreadingHTTPServer((os.environ.get("DASHBOARD_BIND","127.0.0.1"),8080),Handler).serve_forever()
+    ThreadingHTTPServer((os.environ.get("DASHBOARD_BIND","127.0.0.1"),int(os.environ.get("DASHBOARD_PORT","8080"))),Handler).serve_forever()
