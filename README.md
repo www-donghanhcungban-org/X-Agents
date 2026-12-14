@@ -2,6 +2,8 @@
 
 ## Mở Hunter bằng một nút
 
+[Mở hướng dẫn từng bước, từ cài đặt đến kiểm tra VM](HUONG-DAN-HUNTER.md).
+
 1. **Mở Hunter.** Windows: bấm đúp `Hunter.cmd` (WSL 2, Ubuntu và WSLg). macOS: mở `Hunter.command`. Linux có giao diện: chạy `bash Hunter.command`. Trên Ubuntu, Hunter hỏi trước khi cài các gói còn thiếu. Trên macOS cần Python 3 có Tk và venv, OpenSSL và ssh-keygen.
 2. **Kết nối lần đầu.** Với tài khoản Oracle đã kích hoạt, bấm **Mở Oracle Console**. Trong hồ sơ Oracle, chọn **API Keys → Add API Key** và tùy chọn dán khóa công khai. Dùng **Sao chép khóa công khai** trong Hunter để lấy khóa. Sau khi thêm khóa, sao chép **Configuration File Preview** từ Oracle. Trở lại Hunter, bấm **Dán cấu hình → Kết nối**. Nếu đã có hồ sơ OCI, Hunter bỏ qua bước này.
 3. **Chạy Hunter.** Kiểm tra vùng, cấu hình VM và hạn mức trên tài khoản, rồi bấm **Chạy Hunter**. Giữ cửa sổ khởi chạy mở để theo dõi. Lần sau chỉ cần mở lại Hunter và duyệt cấu hình. Tác vụ đã gửi hoặc chưa rõ kết quả cần được đối soát trước.

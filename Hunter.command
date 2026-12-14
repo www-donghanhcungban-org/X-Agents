@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 umask 077
+echo 'Hướng dẫn Hunter: https://github.com/www-donghanhcungban-org/X-Agents/blob/main/HUONG-DAN-HUNTER.md'
 if ! python3 -c 'import tkinter, ensurepip' >/dev/null 2>&1 || ! command -v openssl >/dev/null || ! command -v ssh-keygen >/dev/null; then
     if command -v apt-get >/dev/null; then
         printf '%s' 'Hunter cần Python, Tk, venv, OpenSSL và SSH. Cài các gói này bằng apt? [y/N] '
