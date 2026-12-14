@@ -141,6 +141,12 @@ class DashboardTests(unittest.TestCase):
                     self.assertNotIn('private',body)
                     run.return_value=NS(returncode=0,stdout='{"ok":true}')
                     self.assertTrue(self.req_json('POST','/api/'+action)[1]['ok'])
+                run.reset_mock()
+                self.assertEqual(self.req('POST','/api/prepare?preset=a1-4-24-100')[0],400)
+                run.assert_not_called()
+                self.assertEqual(self.req('POST','/api/prepare?preset=a1-2-12-100')[0],200)
+                self.assertEqual(run.call_args.args[0][-3:],
+                                 ['--prepare-existing','--preset','a1-2-12-100'])
                 run.return_value=NS(returncode=2,stdout='{"problems":["Storage"]}')
                 self.assertIn('Storage',self.req('POST','/api/allowance')[2])
             with patch('dashboard.launch_inputs'), patch('dashboard.subprocess.Popen') as proc:

@@ -82,6 +82,19 @@ class Cloud(unittest.TestCase):
     def job(self, flag):
         return self.cli('worker', '--config', self.path, '--'+flag)
 
+    def test_preset_prepares_only_the_requested_shape(self):
+        with self.assertRaises(SystemExit):
+            self.cli('worker', '--config', self.path, '--apply', '--preset', 'a1-2-12-100')
+        with self.assertRaises(SystemExit):
+            self.cli('worker', '--config', self.path, '--prepare-existing', '--preset', 'a1-4-24-100')
+        self.assertEqual(json.loads(self.path.read_text()), self.c)
+        self.cli('worker', '--config', self.path, '--prepare-existing', '--preset', 'a1-2-12-100')
+        saved = json.loads(self.path.read_text())
+        self.assertEqual((saved['ocpus'], saved['memory_gb'], saved['boot_gb']), (2, 12, 100))
+        self.assertFalse(saved['confirmed_free_tier'])
+        self.assertFalse(saved['confirmed_payg_and_zero_cost'])
+        self.client.launch_instance.assert_not_called()
+
     def test_launch_and_recovery(self):
         self.assertIn('free_verified', self.job('account-status'))
         self.assertIn('passed', self.job('preflight'))
