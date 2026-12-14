@@ -458,6 +458,7 @@ def prepare_existing(oci, cfg, c, path):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default="config.json")
+    p.add_argument("--config-sha256", help="Expected exact configuration bytes for dashboard launch")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--account-status", action="store_true",
                       help="Check Oracle plan and record a verified Free Tier before upgrading")
@@ -469,7 +470,10 @@ def main():
     a = p.parse_args()
     config_path = pathlib.Path(a.config).resolve()
     root = config_path.parent
-    c = json.loads(config_path.read_text(encoding="utf-8"))
+    raw = config_path.read_bytes()
+    if a.config_sha256 is not None and (not a.apply or hashlib.sha256(raw).hexdigest() != a.config_sha256):
+        raise SystemExit("Approved configuration changed or launch mode is invalid")
+    c = json.loads(raw.decode("utf-8"))
     if a.prepare_existing:
         import oci
         with (root / "worker.lock").open("a") as lock:
