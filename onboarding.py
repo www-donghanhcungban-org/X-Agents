@@ -58,7 +58,7 @@ def ssh_key(folder):
     return public
 
 
-def install_profile(path, preview, key, fingerprint):
+def profile_data(preview, fingerprint):
     import re
     cfg = configparser.ConfigParser(interpolation=None)
     try:
@@ -73,8 +73,12 @@ def install_profile(path, preview, key, fingerprint):
             raise ValueError('Invalid ' + name + ' OCID')
     if not re.fullmatch('[a-z0-9-]+', fields.get('region', '')):
         raise ValueError('Invalid region')
-    data = '[DEFAULT]\n' + ''.join(k + '=' + fields[k] + '\n'
+    return '[DEFAULT]\n' + ''.join(k + '=' + fields[k] + '\n'
                                    for k in ('user', 'tenancy', 'region', 'fingerprint'))
+
+
+def install_profile(path, preview, key, fingerprint):
+    data = profile_data(preview, fingerprint)
     write_once(path, (data + 'key_file=' + str(key) + '\n').encode())
 
 

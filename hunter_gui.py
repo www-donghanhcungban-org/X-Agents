@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 import webbrowser
 
-from onboarding import setup
+from onboarding import profile_data, setup
 
 
 def form(title):
@@ -24,7 +24,17 @@ def form(title):
 def read_preview(public_key, fingerprint):
     window, frame = form("Kết nối Oracle Cloud")
     ttk.Label(frame, text="Trong Oracle Console, mở hồ sơ → API Keys → Add API Key.").pack(anchor="w")
-    ttk.Button(frame, text="Mở Oracle Console", command=lambda: webbrowser.open("https://cloud.oracle.com/")).pack(anchor="w")
+    def open_console():
+        url = "https://cloud.oracle.com/"
+        if os.environ.get("WSL_DISTRO_NAME"):
+            try:
+                subprocess.Popen(["explorer.exe", url])
+                return
+            except OSError:
+                pass
+        if not webbrowser.open(url):
+            messagebox.showinfo("Oracle Console", f"Mở {url} trong trình duyệt của bạn.", parent=window)
+    ttk.Button(frame, text="Mở Oracle Console", command=open_console).pack(anchor="w")
     ttk.Label(frame, text="Tải lên tệp khóa công khai sau:").pack(anchor="w")
     path = tk.StringVar(value=str(public_key))
     ttk.Entry(frame, textvariable=path, state="readonly", width=72).pack(fill="x")
@@ -35,14 +45,36 @@ def read_preview(public_key, fingerprint):
     ttk.Label(frame, text="Dán Configuration File Preview có phần [DEFAULT] vào đây:").pack(anchor="w", pady=(12, 3))
     field = tk.Text(frame, height=8, width=72)
     field.pack(fill="both", expand=True)
+    feedback = tk.StringVar()
+    ttk.Label(frame, textvariable=feedback, wraplength=520).pack(anchor="w")
     result = None
+
+    def paste_preview():
+        try:
+            preview = window.clipboard_get()
+        except tk.TclError:
+            feedback.set("Clipboard trống. Hãy sao chép phần Configuration File Preview trong Oracle Console.")
+            return
+        field.delete("1.0", "end")
+        field.insert("1.0", preview)
+        feedback.set("")
 
     def accept():
         nonlocal result
-        result = field.get("1.0", "end").strip()
+        preview = field.get("1.0", "end").strip()
+        try:
+            profile_data(preview, fingerprint)
+        except ValueError:
+            feedback.set("Cấu hình chưa khớp. Dán đủ phần [DEFAULT] cho khóa có fingerprint " + fingerprint)
+            field.focus_set()
+            return
+        result = preview
         window.destroy()
 
-    ttk.Button(frame, text="Kết nối", command=accept).pack(anchor="e", pady=8)
+    actions = ttk.Frame(frame)
+    actions.pack(anchor="e", pady=8)
+    ttk.Button(actions, text="Dán cấu hình", command=paste_preview).pack(side="left", padx=6)
+    ttk.Button(actions, text="Kết nối", command=accept).pack(side="left")
     window.mainloop()
     return result
 
