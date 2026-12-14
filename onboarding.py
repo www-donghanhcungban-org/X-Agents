@@ -78,7 +78,7 @@ def install_profile(path, preview, key, fingerprint):
     write_once(path, (data + 'key_file=' + str(key) + '\n').encode())
 
 
-def setup(root, folder, profile_path):
+def setup(root, folder, profile_path, *, read_preview=None, approve=None):
     import worker
     root, folder, profile_path = map(Path, (root, folder, profile_path))
     path = root / 'config.json'
@@ -92,11 +92,17 @@ def setup(root, folder, profile_path):
         print('Oracle Console → My profile → API keys → Add API key. Upload only', pub)
         print('Fingerprint', fingerprint)
         print('Paste the [DEFAULT] configuration preview here. Finish with a blank line.')
-        lines = []
-        while line := input().strip():
-            lines.append(line)
+        if read_preview is None:
+            lines = []
+            while line := input().strip():
+                lines.append(line)
+            preview = '\n'.join(lines)
+        else:
+            preview = read_preview(pub, fingerprint)
+            if preview is None:
+                return
         profile_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        install_profile(profile_path, '\n'.join(lines), key, fingerprint)
+        install_profile(profile_path, preview, key, fingerprint)
     if not path.exists():
         config = json.loads(Path(__file__).with_name('config.example.json').read_text())
         config['ssh_public_key_file'] = str(ssh_key(folder))
@@ -108,7 +114,8 @@ def setup(root, folder, profile_path):
     print('Review OCI pricing, region, subnet, image, key and remaining allowance in Console.')
     print('Requested OCPU, RAM GB, disk GB:', *(prepared[k] for k in ('ocpus', 'memory_gb', 'boot_gb')))
     print('SSH public key:', prepared['ssh_public_key_file'])
-    if input('Type APPLY to confirm the plan and cost and start the worker, or Enter to stop: ').strip() != 'APPLY':
+    accepted = approve(prepared) if approve else input('Type APPLY to confirm the plan and cost and start the worker, or Enter to stop: ').strip() == 'APPLY'
+    if not accepted:
         return
     if json.loads(path.read_text()) != prepared or (root / 'state.json').exists():
         raise ValueError('Configuration or job changed during review')

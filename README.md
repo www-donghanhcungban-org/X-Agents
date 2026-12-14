@@ -1,4 +1,10 @@
 # OCI Auto VPS — v0.4 development preview
+
+## Mở Hunter bằng một nút
+
+Sau khi kích hoạt tài khoản Oracle, mở **Hunter.cmd** trên Windows (cần WSL 2, Ubuntu và WSLg) hoặc **Hunter.command** trên macOS. Trên Linux có giao diện, chạy `bash Hunter.command`. Máy cần Python 3 có Tk và venv, OpenSSL và ssh-keygen. Với Ubuntu, nếu thiếu hãy cài một lần bằng `sudo apt install python3-tk python3-venv openssl openssh-client`.
+
+Lần đầu, nếu chưa kết nối OCI, dùng nút **Sao chép khóa công khai** để thêm khóa trong Oracle Console, dán phần cấu hình Oracle trả về rồi bấm **Kết nối**. Hunter ghi nhớ hồ sơ trên máy. Khi có hồ sơ OCI, Hunter tự kiểm tra tài khoản và hiển thị cấu hình. Xem hạn mức rồi bấm **Chạy Hunter** để cho phép tạo VM. Giữ cửa sổ khởi chạy mở để theo dõi. Worker vẫn kiểm tra cấu hình, hạn mức và trạng thái tác vụ trước khi gửi yêu cầu.
 Local Vietnamese dashboard, guided Oracle signup, private profile history, Free Tier and PAYG preparation, A1 provisioning, Docker Compose and optional SMTP/Telegram notifications.
 
 ## AI theo thuê bao trên VPS 4 GB
