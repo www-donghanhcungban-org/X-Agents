@@ -1,6 +1,48 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, guided Oracle signup, private profile history, Free Tier and PAYG preparation, A1 provisioning, Docker Compose and optional SMTP/Telegram notifications.
 
+## Chạy cả hai luồng và AI trên một VPS riêng
+
+Dùng máy Linux đã có sẵn, một chủ tài khoản, có Docker và quyền cài gói. Không thể chạy worker trên chính máy chưa được cấp. Đây là cấu hình thử nghiệm cho Ubuntu, chạy dashboard trực tiếp bằng user thường và Ollama trong container CPU. Cần chừa RAM cho Chromium và worker. Chạy từ thư mục repo. Không đưa khóa hay hồ sơ lên Git.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-venv xvfb xauth x11vnc openbox tmux openssh-client openssl
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt playwright python-dotenv
+python -m playwright install --with-deps chromium
+docker run -d --name xagents-ai --restart unless-stopped --cpus=1 --memory=4g \
+  -e OLLAMA_NO_CLOUD=1 -e OLLAMA_NUM_PARALLEL=1 -p 127.0.0.1:11434:11434 \
+  -v xagents-models:/root/.ollama ollama/ollama
+docker exec xagents-ai ollama pull qwen3:1.7b
+tmux new -s xagents 'source .venv/bin/activate && bash vps-dashboard.sh'
+```
+
+Lần đầu hãy đặt mật khẩu VNC riêng và ghi lại token dashboard trong terminal. Tách tmux bằng Ctrl+B rồi D. Trên máy cá nhân mở đường hầm và giữ kết nối khi thao tác.
+
+```bash
+ssh -N -L 8080:127.0.0.1:8080 -L 5900:127.0.0.1:5900 user@VPS
+```
+
+Mở http://127.0.0.1:8080 và nhập token. Mở VNC Viewer đến 127.0.0.1 cổng 5900 để xem Chromium. Chỉ mở SSH, không công khai 5900, 8080 hoặc 11434. Dùng VPS riêng đáng tin cậy vì người quản trị VPS có thể xem phiên trình duyệt. Dashboard chỉ dành cho một chủ tài khoản. Không chia sẻ token.
+
+1. Tài khoản mới — tab 2 lưu hồ sơ và mở Chromium trên VPS. Trợ lý lấy dữ liệu đã lưu và điền ô thông thường. Tự kiểm tra vùng, email, mật khẩu, CAPTCHA, thẻ, OTP, điều khoản và gửi tại Oracle trong VNC. Đóng Chromium khi xong. Xóa cả hồ sơ và lịch sử nếu không cần. Chờ tài khoản kích hoạt rồi chuyển bước 2.
+2. Tài khoản đã có — đặt profile API Key của bạn ở ~/.oci/config trên VPS (đường dẫn key_file tuyệt đối, quyền 0600). Sao chép config.example.json thành data/config.json nếu chưa có. Điền mode, profile và ssh_public_key_file trỏ tới khóa SSH công khai trên VPS. Giữ khóa SSH riêng trên máy cá nhân. Cần subnet công khai có Internet. Tab 4 → Chuẩn bị tài khoản đã có → kiểm tra thông tin trả về và giá trong Console → Xem và duyệt cấu hình → Bắt đầu tạo VPS. Duyệt chỉ ghi xác nhận cho cấu hình đã xem. Không tự gửi lệnh tạo. Nếu cấu hình thay đổi, xem lại trước khi duyệt.
+3. Tab 5 → Trợ lý AI trên VPS. Hỏi “Worker đã dừng chưa?” hoặc “Tôi cần làm gì khi uncertain?”. Mỗi lần hỏi gửi câu hỏi, trạng thái, số lần thử, lý do tạm dừng được phép và tình trạng worker do dashboard quản lý cho Ollama nội bộ. Không chuyển hồ sơ, log, token hay file cấu hình. AI có thể trả lời sai. Không nhập bí mật vào câu hỏi. AI không điều khiển trình duyệt hay gọi OCI.
+4. Đóng SSH không dừng tmux. Sau reboot, chạy lại lệnh tmux, kiểm tra trạng thái và đối soát nếu chưa rõ. Worker cần khởi động lại thủ công. Nếu hết hạn xác minh, kiểm tra lại hạn mức và duyệt lại. Không chạy hai dashboard trên cùng dữ liệu.
+
+### Nếu chỉ cần tài khoản có sẵn và AI trong Docker Compose
+
+Chuẩn bị data, oci và .env như phần Docker bên dưới. Không chạy cùng lúc với cấu hình tmux trên. Docker dashboard không có Chromium. Nếu đang chờ tạo máy, tạm dừng và kiểm tra trạng thái trước khi tạo lại container.
+
+```bash
+docker compose -f compose.yaml -f compose.ai.yaml up -d --build dashboard capacity ollama
+docker compose -f compose.yaml -f compose.ai.yaml exec ollama ollama pull qwen3:1.7b
+```
+
+Ollama ở mạng Compose, không xuất cổng. Cần Internet khi tải image và model. Có thể bỏ compose.ai.yaml để dùng dashboard cơ bản.
+
 ## Trợ lý đăng ký trên máy cá nhân
 
 Dùng Linux hoặc macOS có Python, OpenSSL và ssh-keygen. Chạy từ thư mục dự án trên máy có giao diện.

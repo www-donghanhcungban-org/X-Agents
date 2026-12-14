@@ -2,10 +2,67 @@
 import os, json, pathlib, subprocess, sys, threading, secrets, hmac, html, importlib.util, hashlib, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
-from worker import validate, summary, launch_inputs, check_allowance as validate_cost
+from worker import save, validate, summary, launch_inputs, check_allowance as validate_cost
 from account import account_stage
 import modes, payment, capacity
 import tempfile
+import http.client
+from contextlib import closing
+
+AI_SLOT = threading.Lock()
+
+
+def ask_local(data):
+    question = data.get("question") if isinstance(data, dict) else None
+    if not isinstance(question, str) or not 1 <= len(question.strip()) <= 600:
+        raise ValueError("Nhập câu hỏi từ 1 đến 600 ký tự.")
+    backend = os.getenv("LOCAL_AI")
+    if backend not in ("1", "loopback"):
+        return 503, {"error": "AI chưa bật. Xem hướng dẫn compose.ai.yaml trong README."}
+    if not AI_SLOT.acquire(blocking=False):
+        return 429, {"error": "AI đang trả lời. Vui lòng thử lại sau."}
+    try:
+        state = read_state()
+        status = state.get("status")
+        attempts = state.get("attempts")
+        reason = state.get("pause_reason")
+        context = {
+            "status": status if status in ("not_started", "ready", "paused", "waiting",
+                                            "uncertain", "submitted", "stopped") else "unknown",
+            "attempts": attempts if type(attempts) is int else None,
+            "pause_reason": reason if reason in ("verification_or_token_expired",
+                                                  "plan_or_inventory_check_failed") else None,
+            "dashboard_worker_running": bool(PROCESS and PROCESS.poll() is None),
+        }
+        system = (
+            "Bạn là trợ lý chỉ đọc của X-Agents. Trả lời ngắn bằng tiếng Việt. "
+            "Chỉ có dữ liệu cục bộ sau, không biết giá, quota, IP hay chỗ trống trực tiếp. "
+            "Không yêu cầu bí mật, không thực thi lệnh. Chỉ tạo ở Home Region. "
+            "waiting là chờ thử lại, chỉ tiếp tục tự động khi worker chạy. "
+            "uncertain cần đối soát trước, không tạo lại. submitted chưa xác nhận máy chạy. "
+            "paused cần kiểm tra hạn mức, trạng thái và xác nhận chi phí trước khi tiếp tục. "
+            + json.dumps(context)
+        )
+        payload = {"model": "qwen3:1.7b", "stream": False, "think": False,
+                   "options": {"num_ctx": 2048, "num_predict": 256, "temperature": 0.2},
+                   "messages": [{"role": "system", "content": system},
+                                {"role": "user", "content": question.strip()}]}
+        host = "127.0.0.1" if backend == "loopback" else "ollama"
+        with closing(http.client.HTTPConnection(host, 11434, timeout=120)) as conn:
+            conn.request("POST", "/api/chat", json.dumps(payload),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError
+            answer = json.loads(response.read(65536))["message"]["content"]
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError
+            return 200, {"answer": answer.strip(), "context": context}
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        return 503, {"error": "Không đọc được trạng thái hoặc AI chưa sẵn sàng. Kiểm tra Ollama và model qwen3:1.7b."}
+    finally:
+        AI_SLOT.release()
+
 try: import registration  # absent in the Docker image: signup assistant needs a desktop browser
 except ImportError: registration=None
 
@@ -50,6 +107,30 @@ def start():
         launch_inputs(config, ROOT)
         with (ROOT/"worker.log").open("a") as log:
             PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+
+def review_target(approval=None):
+    """Approve only the exact prepared configuration displayed to this operator."""
+    with LOCK:
+        path = ROOT / "config.json"
+        raw = path.read_bytes()
+        config = json.loads(raw)
+        if not config.get("prepared_target") or (PROCESS and PROCESS.poll() is None):
+            raise ValueError("Cần chuẩn bị tài khoản và dừng worker trước.")
+        digest = hashlib.sha256(raw).hexdigest()
+        flag = modes.MODES[config["mode"]]["confirm"]
+        if approval is None:
+            fields = ("profile", "mode", "name", "ocpus", "memory_gb", "boot_gb",
+                      "availability_domain", "fallback_ads", "compartment_id", "subnet_id",
+                      "image_id", "verified_at_utc", "retry_seconds", "max_attempts")
+            return {"target": {k: config.get(k) for k in fields}, "digest": digest}
+        if approval != digest or config.get(flag) is not False:
+            raise ValueError("Cấu hình đã đổi hoặc đã duyệt. Hãy kiểm tra lại.")
+        config[flag] = True
+        validate_cost(config)
+        launch_inputs(config, ROOT)
+        save(path, config)
+        return {"ok": True}
+
 
 def check_allowance():
     """Read-only OCI check; writes the computed remaining allowance into config.json."""
@@ -201,6 +282,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(): return self.send(401,'{"error":"Unauthorized"}')
         u=urlsplit(self.path); q=parse_qs(u.query)
         try:
+            if u.path == "/api/review":
+                return self.send(200, json.dumps(review_target()))
+            if u.path == "/api/approve":
+                return self.send(200, json.dumps(review_target(q.get("digest", [""])[0])))
+            if u.path == "/api/ai":
+                size = int(self.headers.get("Content-Length") or 0)
+                if not 0 < size <= 8192:
+                    raise ValueError("Kích thước câu hỏi không hợp lệ.")
+                code, result = ask_local(json.loads(self.rfile.read(size)))
+                return self.send(code, json.dumps(result))
             if u.path=="/api/registration/profile":
                 n=int(self.headers.get("Content-Length") or 0)
                 if not 0 <= n <= 16384: raise ValueError("Dữ liệu quá lớn")
