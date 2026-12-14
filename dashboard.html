@@ -94,14 +94,21 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 <section role="tabpanel" id="p-vps" hidden>
 <h2>Kiểm tra hạn mức và tạo VPS</h2><p class="lead">Kiểm tra hạn mức là chỉ đọc và cho kết quả ước tính; hãy đối chiếu lại trong Console.</p>
 <div class="row"><button id="account">Kiểm tra Free / PAYG</button><output id="plan"></output>
-<button id="prepare">Chuẩn bị tài khoản đã có</button></div>
+</div>
+<fieldset>
+<legend>Chọn cấu hình VPS A1</legend>
+<label><input type="radio" name="vps-preset" value="a1-2-12-100" checked> 2 OCPU · 12 GB RAM · 100 GB đĩa</label><br>
+<label><input type="radio" name="vps-preset" value="a1-4-24-100"> 4 OCPU · 24 GB RAM · 100 GB đĩa</label>
+<p id="presetHint" class="hint" aria-live="polite"></p>
+<button id="prepare">Chuẩn bị tài khoản đã có</button>
+</fieldset>
 <pre id="prepared"></pre>
 <button id="costReview">Xem cấu hình để duyệt và bắt đầu</button>
 <pre id="costTarget"></pre><div id="vps-lock" class="note" hidden>Hoàn thành các bước ở tab <a href="#reg" data-go="reg">3. Đăng ký</a> trước.</div>
 <ol id="steps-vps" class="steps"></ol>
 <div class="row"><button id="allow" disabled>Kiểm tra hạn mức (chỉ đọc)</button></div>
 <p class="hint">Trước khi bấm Bắt đầu: điền <code>config.json</code> cục bộ (mode, subnet, image, khóa SSH) và đặt <code>confirmed_free_tier</code> hoặc <code>confirmed_payg_and_zero_cost</code> = true sau khi tự kiểm tra Console.</p>
-<div class="row"><button class="primary" id="start" disabled>Bắt đầu tạo VPS</button><button id="stop">Tạm dừng</button><button id="reconcile">Đối soát OCI</button><pre id="review"></pre><button id="refresh">Làm mới</button></div>
+<div class="row"><button class="primary" id="start" disabled>Chạy cấu hình đã duyệt</button><button id="stop">Tạm dừng</button><button id="reconcile">Đối soát OCI</button><pre id="review"></pre><button id="refresh">Làm mới</button></div>
 <pre id="status">Chưa kết nối: nhập token ở thanh trên.</pre>
 <small>Dừng không xóa VPS đã gửi yêu cầu. Trạng thái submitted không có nghĩa SSH đã sẵn sàng.</small>
 <div class="row next"><button data-go="reg">← Quay lại</button><button data-go="mon">Giám sát →</button></div>
@@ -162,7 +169,7 @@ function render(j){const man=j.steps.filter(s=>s.kind==='manual'),auto=j.steps.f
  state={mode:j.mode,manualDone:!!j.mode&&man.every(s=>s.done),ready:j.ready};
  const sel=el('mode');if(sel.options.length<2)for(const k in j.modes){const o=document.createElement('option');o.value=k;o.textContent=j.modes[k];sel.append(o)}sel.value=j.mode||'';
  el('reg-empty').hidden=!!j.mode;el('steps-reg').replaceChildren(...man.map(stepItem));el('steps-vps').replaceChildren(...auto.map(stepItem));
- el('vps-lock').hidden=state.manualDone||!j.mode;el('allow').disabled=!state.manualDone;el('start').disabled=!j.can_start;
+ el('vps-lock').hidden=state.manualDone||!j.mode;el('allow').disabled=!state.manualDone;el('start').disabled=selectedPreset()!==safePreset || !j.can_start;
  el('t-prep').classList.toggle('done',!!j.mode);el('t-reg').classList.toggle('done',state.manualDone);el('t-vps').classList.toggle('done',auto.length>0&&auto.every(s=>s.done))}
 async function loadMode(force){try{const j=await call('mode');const s=JSON.stringify(j);if(force||s!==last){last=s;render(j)}return j}catch(e){if(force)msg(e.message)}}
 async function refresh(){try{const j=await call('status');el('status').textContent=JSON.stringify({running:j.running,...j.state},null,2);el('logs').textContent=j.logs;el('nologs').hidden=!!j.logs}catch(e){el('status').textContent=e.message}}
@@ -179,10 +186,28 @@ el('account').onclick=async()=>{
   try{el('plan').textContent=(await call('account','POST')).stage}
   catch(e){el('plan').textContent=e.message}
 };
+const safePreset='a1-2-12-100';
+function selectedPreset(){return document.querySelector('input[name="vps-preset"]:checked').value}
+function showPreset(){
+  const blocked=selectedPreset()!==safePreset;
+  el('prepare').disabled=blocked;
+  el('costReview').disabled=blocked;
+  if(blocked)el('start').disabled=true;
+  else if(el('token').value)loadMode(true);
+  el('presetHint').textContent=blocked
+    ? 'Chưa thể tạo cấu hình 4 OCPU: vượt giới hạn hiện tại. Không tự đổi sang cấu hình khác.'
+    : 'Chuẩn bị cấu hình, kiểm tra trong Oracle Console rồi duyệt và bắt đầu.';
+  el('prepared').textContent='';
+  el('costTarget').textContent='';
+}
+document.querySelectorAll('input[name="vps-preset"]').forEach(input=>input.addEventListener('change',showPreset));
+showPreset();
 el('costReview').onclick=async()=>{
   const view=el('costTarget');
   try{
     const {target,digest}=await call('review','POST');
+    if(selectedPreset()!==safePreset || target.ocpus!==2 || target.memory_gb!==12 || target.boot_gb!==100)
+      throw new Error('Cấu hình đang lưu không khớp lựa chọn. Hãy chuẩn bị lại trước khi duyệt.');
     const plan=JSON.stringify(target,null,2);
     view.textContent=plan;
     if(!confirm(plan+'\nTôi đã kiểm tra vùng gốc, subnet, image, hạn mức và giá trong Oracle Console. Tôi xác nhận cấu hình này không phát sinh phí. Duyệt và bắt đầu tạo VPS?'))return;
@@ -193,9 +218,11 @@ el('costReview').onclick=async()=>{
   }catch(e){view.textContent=e.message}
 };
 el('prepare').onclick=async()=>{
-  if(!confirm('Tự điền các mục REPLACE trong config.json và đặt lại xác nhận chi phí để bạn kiểm tra?'))return;
+  const preset=selectedPreset();
+  if(preset!==safePreset || !confirm('Chuẩn bị 2 OCPU, 12 GB RAM, 100 GB và đặt lại xác nhận chi phí? Chưa tạo VPS.'))return;
   try{
-    const j=await call('prepare','POST');
+    const j=await call('prepare?preset='+encodeURIComponent(preset),'POST');
+    if(selectedPreset()!==preset)return;
     await loadMode();
     el('prepared').textContent='Đã chuẩn bị. Kiểm tra Console, rồi chọn Xem cấu hình để duyệt và bắt đầu. Cờ xác nhận: '+j.confirm_after_review+'\n'+JSON.stringify(j,null,2);
   }catch(e){el('prepared').textContent=e.message}
