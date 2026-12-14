@@ -15,7 +15,7 @@ class DashboardTests(unittest.TestCase):
     def setUpClass(cls):
         # Safety net: no test may ever touch the real ~/.config/oci-auto-vps
         _d = pathlib.Path(tempfile.mkdtemp())
-        cls._guard = patch.multiple(dashboard, REG_ENV=_d / ".env.registration", REG_HISTORY=_d / "registration-history.json")
+        cls._guard = patch.multiple(dashboard, TOKEN=TOKEN, ROOT=pathlib.Path(_tmp), REG_ENV=_d / ".env.registration", REG_HISTORY=_d / "registration-history.json")
         cls._guard.start()
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), dashboard.Handler)
         cls.port = cls.srv.server_address[1]
