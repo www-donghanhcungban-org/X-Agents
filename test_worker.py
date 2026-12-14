@@ -65,3 +65,13 @@ class TestWorkerGate(unittest.TestCase):
     def test_dry_run_prints_checklist(self):
         msg, out = self.run_main(self.base)
         self.assertEqual(msg, 'ok'); self.assertIn('Mode checklist', out)
+
+
+    def test_apply_requires_exact_approved_bytes_when_bound(self):
+        import hashlib, json
+
+        digest = hashlib.sha256(json.dumps(self.base).encode("utf-8")).hexdigest()
+        self.assertIn("Select mode", self.run_main(self.base, "--apply", "--config-sha256", digest)[0])
+        self.assertIn("Approved configuration changed",
+                      self.run_main(dict(self.base, retry_seconds=600), "--apply", "--config-sha256", digest)[0])
+        self.assertIn("launch mode is invalid", self.run_main(self.base, "--config-sha256", digest)[0])

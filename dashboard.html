@@ -96,7 +96,7 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 <div class="row"><button id="account">Kiểm tra Free / PAYG</button><output id="plan"></output>
 <button id="prepare">Chuẩn bị tài khoản đã có</button></div>
 <pre id="prepared"></pre>
-<button id="costReview">Xem và duyệt cấu hình đã chuẩn bị</button>
+<button id="costReview">Xem cấu hình để duyệt và bắt đầu</button>
 <pre id="costTarget"></pre><div id="vps-lock" class="note" hidden>Hoàn thành các bước ở tab <a href="#reg" data-go="reg">3. Đăng ký</a> trước.</div>
 <ol id="steps-vps" class="steps"></ol>
 <div class="row"><button id="allow" disabled>Kiểm tra hạn mức (chỉ đọc)</button></div>
@@ -185,10 +185,11 @@ el('costReview').onclick=async()=>{
     const {target,digest}=await call('review','POST');
     const plan=JSON.stringify(target,null,2);
     view.textContent=plan;
-    if(!confirm(plan+'\nTôi đã kiểm tra vùng gốc, subnet, image, hạn mức và giá trong Oracle Console. Tôi xác nhận cấu hình này không phát sinh phí. Lưu xác nhận?'))return;
-    await call('approve?digest='+encodeURIComponent(digest),'POST');
-    view.textContent='Đã duyệt. Bấm Bắt đầu tạo VPS để chạy.';
+    if(!confirm(plan+'\nTôi đã kiểm tra vùng gốc, subnet, image, hạn mức và giá trong Oracle Console. Tôi xác nhận cấu hình này không phát sinh phí. Duyệt và bắt đầu tạo VPS?'))return;
+    await call('approve-and-start?digest='+encodeURIComponent(digest),'POST');
+    view.textContent='Đã duyệt và khởi động worker. Xem trạng thái bên dưới; chưa xác nhận Oracle đã cấp máy.';
     await loadMode();
+    await refresh();
   }catch(e){view.textContent=e.message}
 };
 el('prepare').onclick=async()=>{
@@ -196,7 +197,7 @@ el('prepare').onclick=async()=>{
   try{
     const j=await call('prepare','POST');
     await loadMode();
-    el('prepared').textContent='Đã chuẩn bị. Kiểm tra Console, rồi chọn Xem và duyệt cấu hình. Cờ xác nhận: '+j.confirm_after_review+'\n'+JSON.stringify(j,null,2);
+    el('prepared').textContent='Đã chuẩn bị. Kiểm tra Console, rồi chọn Xem cấu hình để duyệt và bắt đầu. Cờ xác nhận: '+j.confirm_after_review+'\n'+JSON.stringify(j,null,2);
   }catch(e){el('prepared').textContent=e.message}
 };
 let capRequest=0;

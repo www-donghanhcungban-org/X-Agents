@@ -147,12 +147,51 @@ class DashboardTests(unittest.TestCase):
                 proc.return_value.poll.return_value=None
                 self.assertEqual(self.req('POST','/api/start')[0],200)
                 self.assertIn('--apply',proc.call_args.args[0])
+                self.assertEqual(self.req('POST','/api/start')[0],400)
+                proc.assert_called_once()
                 self.assertEqual(self.req('POST','/api/account')[0],503)
                 self.assertEqual(self.req('POST','/api/prepare')[0],400)
                 (root/'worker.log').write_text('old\n'+'new\n'*50)
                 self.assertNotIn('old',self.req_json('GET','/api/status')[1]['logs'])
                 self.req('POST','/api/stop')
                 proc.return_value.terminate.assert_called_once()
+
+    def test_approve_and_start_is_bound_to_review_and_preconditions(self):
+        import hashlib
+        from test_provisioning import config
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dashboard, "ROOT", pathlib.Path(tmp)), \
+                patch.object(dashboard, "PROCESS", None), patch("dashboard.launch_inputs"), \
+                patch("dashboard.subprocess.Popen") as popen:
+            root = pathlib.Path(tmp)
+            path = root / "config.json"
+            target = dict(config(), mode="free_tier", ocpus=2, memory_gb=12,
+                          prepared_target="binding", confirmed_free_tier=False)
+            path.write_text(json.dumps(target))
+            digest = self.req_json("POST", "/api/review")[1]["digest"]
+            action = "/api/approve-and-start?digest=" + digest
+            self.assertEqual(self.req("POST", action, token="wrong")[0], 401)
+            self.assertEqual(self.req("POST", "/api/approve-and-start")[0], 400)
+            path.write_text(json.dumps(dict(target, boot_gb=150)))
+            self.assertEqual(self.req("POST", action)[0], 400)
+            path.write_text(json.dumps(target))
+            self.assertEqual(self.req("POST", action)[0], 400)  # checklist incomplete
+            modes.select(root, "free_tier")
+            for step in ("register", "verify"):
+                modes.complete_manual(root, step)
+            modes.complete_auto(root, "allowance")
+            (root / "state.json").write_text('{"status":"uncertain"}')
+            self.assertEqual(self.req("POST", action)[0], 400)
+            self.assertFalse(json.loads(path.read_text())["confirmed_free_tier"])
+            popen.assert_not_called()
+            (root / "state.json").unlink()
+            popen.return_value.poll.return_value = None
+            self.assertEqual(self.req_json("POST", action), (200, {"ok": True}))
+            self.assertTrue(json.loads(path.read_text())["confirmed_free_tier"])
+            self.assertEqual(popen.call_args.args[0][-3:],
+                             ["--apply", "--config-sha256", hashlib.sha256(path.read_bytes()).hexdigest()])
+            self.assertEqual(self.req("POST", action)[0], 400)
+            popen.assert_called_once()
 
     def test_dashboard_without_desktop_dependencies(self):
         import sys, runpy, contextlib, io

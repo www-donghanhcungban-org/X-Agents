@@ -132,20 +132,34 @@ def verify_account():
         return account_stage(oci, cfg, ROOT, record_free=True)
 
 
-def start():
-    global PROCESS
-    with LOCK:
-        if PROCESS and PROCESS.poll() is None: raise ValueError("Worker already running")
-        config=json.loads((ROOT/"config.json").read_text())
-        validate(config)
-        modes.gate(ROOT,config)
-        if read_state().get("status") in ("submitted","uncertain","stopped"): raise ValueError("Reconcile terminal state in OCI Console before restarting")
-        validate_cost(config)
-        launch_inputs(config, ROOT)
-        with (ROOT/"worker.log").open("a") as log:
-            PROCESS=subprocess.Popen([sys.executable,"-u",str(SCRIPT),"--apply"],cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
+def validate_start(config):
+    validate(config)
+    modes.gate(ROOT, config)
+    if read_state().get("status") in ("submitted", "uncertain", "stopped"):
+        raise ValueError("Reconcile terminal state in OCI Console before restarting")
+    validate_cost(config)
+    launch_inputs(config, ROOT)
 
-def review_target(approval=None):
+
+def spawn_worker(expected_digest=None):
+    global PROCESS
+    args = [sys.executable, "-u", str(SCRIPT), "--apply"]
+    if expected_digest is not None:
+        args += ["--config-sha256", expected_digest]
+    with (ROOT / "worker.log").open("a") as log:
+        PROCESS = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+
+
+def start():
+    with LOCK:
+        if PROCESS and PROCESS.poll() is None:
+            raise ValueError("Worker already running")
+        config = json.loads((ROOT / "config.json").read_text())
+        validate_start(config)
+        spawn_worker()
+
+
+def review_target(approval=None, *, begin=False):
     """Approve only the exact prepared configuration displayed to this operator."""
     with LOCK:
         path = ROOT / "config.json"
@@ -163,9 +177,16 @@ def review_target(approval=None):
         if approval != digest or config.get(flag) is not False:
             raise ValueError("Cấu hình đã đổi hoặc đã duyệt. Hãy kiểm tra lại.")
         config[flag] = True
-        validate_cost(config)
-        launch_inputs(config, ROOT)
+        if begin:
+            validate_start(config)
+        else:
+            validate_cost(config)
+            launch_inputs(config, ROOT)
         save(path, config)
+        if begin:
+            # Bind worker admission to the bytes we saved, not a later reread.
+            approved = json.dumps(config, indent=2, allow_nan=False).encode("utf-8")
+            spawn_worker(hashlib.sha256(approved).hexdigest())
         return {"ok": True}
 
 
@@ -323,6 +344,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, json.dumps(review_target()))
             if u.path == "/api/approve":
                 return self.send(200, json.dumps(review_target(q.get("digest", [""])[0])))
+            if u.path == "/api/approve-and-start":
+                return self.send(200, json.dumps(review_target(q.get("digest", [""])[0], begin=True)))
             if u.path == "/api/ai":
                 size = int(self.headers.get("Content-Length") or 0)
                 if not 0 < size <= 8192:
