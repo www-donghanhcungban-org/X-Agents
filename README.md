@@ -1,6 +1,36 @@
 # OCI Auto VPS — v0.4 development preview
 Local Vietnamese dashboard, guided Oracle signup, private profile history, Free Tier and PAYG preparation, A1 provisioning, Docker Compose and optional SMTP/Telegram notifications.
 
+## AI theo thuê bao trên VPS 4 GB
+
+Dashboard chạy trực tiếp trên Linux, một chủ tài khoản. Bỏ qua hai lệnh Docker của Ollama bên dưới nếu chỉ dùng thuê bao. CLI chạy trong Podman rootless, mỗi dịch vụ có một volume riêng lưu phần mềm, phiên đăng nhập và có thể cả lịch sử. Không gắn thư mục dự án, khóa OCI hoặc socket Docker. Dashboard Docker Compose không chạy các CLI này.
+
+Trên VPS, dùng cùng user thường với dashboard. Chỉ cài dịch vụ có quyền sử dụng. Script dùng image Node chính thức và tải trình cài từ nhà cung cấp. Xem ai-sub.sh trước khi chạy. Ví dụ cho Codex:
+
+```bash
+sudo apt-get install -y podman uidmap slirp4netns fuse-overlayfs
+```
+
+Thứ tự đối số là **tên dịch vụ rồi thao tác**:
+
+```bash
+bash ai-sub.sh codex setup
+bash ai-sub.sh codex login
+printf '%s' 'Chỉ trả lời OK' | bash ai-sub.sh codex ask
+```
+
+Thay codex bằng agy hoặc grok cho từng dịch vụ khác. Lệnh ask dùng hạn mức thật. Hoàn tất đăng nhập trên trang chính chủ, không nhập cookie, API key hoặc mã đăng nhập vào dashboard. Codex dùng ChatGPT device auth, Antigravity chọn tài khoản Google cá nhân thay cho dự án thanh toán Cloud, Grok dùng device auth. Kiểm tra quyền CLI, hạn mức và tắt chi tiêu vượt gói tại nhà cung cấp nếu cần. Không có cơ chế tự chuyển nhà cung cấp hay tự dùng API key. Nếu CLI thay đổi, kiểm tra lại lệnh setup và login. Không chia sẻ phiên giữa người dùng.
+
+Sau khi cài các gói Python, Chromium và VNC theo phần tiếp theo, dùng lệnh này **thay cho** lệnh tmux ở đó. Chỉ liệt kê dịch vụ đã thiết lập, không thêm khoảng trắng. Nếu chỉ dùng Codex, đặt AI_SUBS=codex.
+
+```bash
+tmux new -s xagents 'source .venv/bin/activate && AI_SUBS=codex,agy,grok LOCAL_AI=0 bash vps-dashboard.sh'
+```
+
+Tab Giám sát → Trợ lý AI → chọn dịch vụ và xác nhận từng lần gửi. Chỉ gửi câu hỏi, chỉ dẫn và trạng thái đã lọc. Không nhập dữ liệu nhạy cảm. Claude Code dùng nút sao chép để bạn tự dán vào ứng dụng chính chủ. Ollama vẫn là lựa chọn mặc định, không tự gửi dữ liệu ra ngoài. Nếu LOCAL_AI=0, chọn dịch vụ khác trong danh sách.
+
+Chỉ chạy một yêu cầu cùng lúc. Giới hạn mỗi container hỏi đáp 1 GiB và 110 giây, cần cgroups v2 cho rootless memory limit. CLI cần Internet, có thể lưu nội dung theo chính sách riêng. Giới hạn này chưa phải benchmark. Nếu lỗi, kiểm tra bằng lệnh ask trong terminal, kiểm tra cgroups và đăng nhập lại nếu cần. Dừng dashboard rồi bỏ tên khỏi AI_SUBS để tắt dịch vụ. Đăng xuất hoặc thu hồi quyền tại nhà cung cấp trước khi xóa volume tương ứng, ví dụ `podman volume rm xagents-codex` xóa cả lịch sử và bản cài CLI.
+
 ## Chạy cả hai luồng và AI trên một VPS riêng
 
 Dùng máy Linux đã có sẵn, một chủ tài khoản, có Docker và quyền cài gói. Không thể chạy worker trên chính máy chưa được cấp. Đây là cấu hình thử nghiệm cho Ubuntu, chạy dashboard trực tiếp bằng user thường và Ollama trong container CPU. Cần chừa RAM cho Chromium và worker. Chạy từ thư mục repo. Không đưa khóa hay hồ sơ lên Git.
