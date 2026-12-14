@@ -372,10 +372,16 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e: return self.send(503, json.dumps({"error":"Không xác minh được OCI. Kiểm tra profile, quyền đọc subscription và kết nối.", "error_type":type(e).__name__}))
                 return self.send(200, json.dumps({"stage": stage}))
             if u.path=="/api/prepare":
+                preset = q.get("preset", [None])[0]
+                args = [sys.executable, str(SCRIPT), "--prepare-existing"]
+                if preset is not None:
+                    if preset != "a1-2-12-100":
+                        raise ValueError("Cấu hình này chưa được phép tạo trong giới hạn chi phí hiện tại.")
+                    args.extend(["--preset", preset])
                 with LOCK:
                     if PROCESS and PROCESS.poll() is None:
                         raise ValueError("Pause the worker first")
-                    result = subprocess.run([sys.executable, str(SCRIPT), "--prepare-existing"],
+                    result = subprocess.run(args,
                                             cwd=ROOT, capture_output=True, text=True, timeout=180)
                     if result.returncode:
                         raise ValueError("Kiểm tra profile OCI, quyền đọc, subnet, image, khóa SSH và trạng thái cũ. Chạy worker.py --prepare-existing để xem chi tiết.")
