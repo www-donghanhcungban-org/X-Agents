@@ -75,7 +75,7 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 <label class="chk"><input type="checkbox" id="owner"> Tôi là chủ tài khoản, đủ điều kiện và chỉ đăng ký một tài khoản bằng thông tin thật.</label>
 <div class="row"><button id="reg-save">Lưu hồ sơ trên máy chạy dashboard</button><button class="primary" id="reg-launch" disabled>Mở trình duyệt &amp; điền giúp</button><button id="reg-del">Xóa hồ sơ đang dùng</button></div>
 <p id="reg-info" class="hint"></p>
-<h3>Lịch sử đã lưu</h3><p class="hint">Mỗi lần bấm "Lưu hồ sơ" được giữ lại (tối đa 10 lần gần nhất) để bạn điền lại nhanh. Xóa từng mục hoặc toàn bộ bất cứ lúc nào.</p>
+<h3>Lịch sử đã lưu</h3><p class="hint">Mỗi lần bấm "Lưu hồ sơ" được giữ lại (tối đa 10 lần gần nhất) để bạn điền lại nhanh. Nút Đăng nhập Oracle dành cho tài khoản đã kích hoạt; kiểm tra tên tài khoản trong email kích hoạt nếu cần. Xóa từng mục hoặc toàn bộ bất cứ lúc nào.</p>
 <ul id="hist" class="hist"></ul><div class="row"><button id="hist-clear" disabled>Xóa toàn bộ lịch sử</button></div>
 <div class="note">Hồ sơ được gửi đến và lưu trên máy chạy dashboard (có thể là VPS) (thư mục <code>~/.config/oci-auto-vps/</code>, quyền 0600: hồ sơ đang dùng và lịch sử) và xóa được bằng các nút trên. Trợ lý chỉ điền các ô văn bản thông thường trên trang đăng ký chính thức của Oracle. Mật khẩu, thẻ, OTP, CAPTCHA, chấp thuận điều khoản và nút gửi do bạn tự làm.</div>
 <h3>Không dùng được trợ lý (Docker, không có màn hình)?</h3>
@@ -312,13 +312,27 @@ el('reg-del').onclick=async()=>{if(!confirm('Xóa hồ sơ đã lưu trên máy 
 
 let prefilled=false;
 function fill(f){for(const k of F)el(k).value=f[k]||'';el('owner').checked=false}
+function oracleLoginUrl(account){
+ const name=typeof account==='string'?account.trim():'';
+ if(!/^[a-z0-9][a-z0-9-]{0,63}$/i.test(name))return 'https://cloud.oracle.com/';
+ const url=new URL('https://console.us-ashburn-1.oraclecloud.com/');
+ url.searchParams.set('tenant',name);
+ return url.href;
+}
+function oracleLoginLink(fields){
+ const a=document.createElement('a');
+ a.href=oracleLoginUrl(fields.account_name);
+ a.target='_blank';a.rel='noopener noreferrer';
+ a.textContent='Đăng nhập Oracle ↗';
+ return a;
+}
 async function loadHist(auto){try{const j=await call('registration/history');const ul=el('hist');ul.replaceChildren();el('hist-clear').disabled=!j.entries.length;
  if(!j.entries.length){const li=document.createElement('li');li.textContent='Chưa có lịch sử.';ul.append(li)}
  for(const r of j.entries){const f=r.fields,li=document.createElement('li'),w=document.createElement('div');w.className='who';
   const n=document.createElement('div');n.textContent=[f.first_name,f.last_name].filter(Boolean).join(' ')+' · '+f.email+(f.state?' · '+f.state:'');const d=document.createElement('div');d.className='when';d.textContent=new Date(r.saved_at).toLocaleString('vi-VN');w.append(n,d);
   const a=document.createElement('button');a.textContent='Điền lại';a.onclick=()=>{fill(f);msg('Đã điền lại vào form. Hãy tick xác nhận chủ tài khoản trước khi lưu.',true)};
   const x=document.createElement('button');x.textContent='Xóa';x.onclick=async()=>{try{await post('registration/history/delete?id='+encodeURIComponent(r.id));await loadHist()}catch(e){msg(e.message)}};
-  li.append(w,a,x);ul.append(li)}
+  li.append(w,a,oracleLoginLink(f),x);ul.append(li)}
  if(auto&&!prefilled&&j.entries.length&&!el('first_name').value&&!el('email').value){prefilled=true;fill(j.entries[0].fields);msg('Đã điền lại từ lần lưu gần nhất ('+new Date(j.entries[0].saved_at).toLocaleString('vi-VN')+').',true)}}catch(e){el('hist').textContent=e.message}}
 el('hist-clear').onclick=async()=>{if(!confirm('Xóa toàn bộ lịch sử đã lưu trên máy chạy dashboard?'))return;try{await post('registration/history/delete?id=all');msg('Đã xóa toàn bộ lịch sử.',true);await loadHist()}catch(e){msg(e.message)}};
 el('brief').onclick=()=>{const v=k=>el(k).value;el('output').textContent=['Full name: '+v('first_name')+' '+v('last_name'),'Email: '+v('email'),'Phone: '+v('phone'),'Billing address: '+[v('address1'),v('address2'),v('ward'),v('city'),v('state')].filter(Boolean).join(', '),'Postal code: '+v('postal_code'),'Country: Vietnam','Account type: Individual','Home region: '+v('home_region')].join('\n');el('copy').disabled=false};
