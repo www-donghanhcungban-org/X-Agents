@@ -109,9 +109,18 @@ ol.steps li.wait{opacity:.7}.st{font-weight:600}.hint{color:#3a4d63;margin:4px 0
 
 <section role="tabpanel" id="p-mon" hidden>
 <details>
-<summary><strong>Trợ lý AI trên VPS</strong> · Chỉ đọc</summary>
+<summary><strong>Trợ lý AI</strong> · Chỉ đọc</summary>
 <p>AI dùng trạng thái gần nhất và số lần thử. Mỗi câu hỏi độc lập. Đừng nhập thông tin bí mật. Kiểm tra lại gợi ý trước khi thao tác.</p>
 <form id="aiForm">
+<label for="aiProvider">Dịch vụ</label>
+<select id="aiProvider">
+<option value="local">Ollama · nội bộ</option>
+<option value="codex">Codex · ChatGPT</option>
+<option value="agy">Antigravity · Google</option>
+<option value="grok">Grok Build</option>
+<option value="claude">Claude Code · sao chép thủ công</option>
+</select>
+<p id="aiHint">Xử lý nội bộ trên VPS.</p>
 <label for="aiQuestion">Hỏi về tác vụ tạo máy</label>
 <input id="aiQuestion" style="width:100%" maxlength="600" required autocomplete="off" placeholder="Máy đang chờ hay đã dừng? Tôi nên làm gì tiếp?">
 <button type="submit" id="aiAsk">Hỏi AI</button>
@@ -225,13 +234,33 @@ el('cap').onclick=async()=>{
 };
 el('capshape').onchange=()=>{capRequest++;el('potential').textContent='';el('regions').replaceChildren();el('capout').textContent='';el('cap').click()};
 let aiRequest=0;
+el('aiProvider').onchange=()=>{
+  aiRequest++;
+  const provider=el('aiProvider').value;
+  el('aiAnswer').textContent='';
+  el('aiAsk').textContent=provider==='claude'?'Tạo và sao chép câu hỏi':'Hỏi AI';
+  el('aiHint').textContent=provider==='claude'?'Bạn tự dán nội dung vào Claude Code. Webapp không gửi đến Anthropic.':
+    provider==='local'?'Xử lý nội bộ trên VPS.':'Cần đăng nhập CLI trên VPS. Dùng hạn mức tài khoản đã kết nối. Nhà cung cấp có thể lưu lịch sử.';
+};
 el('aiForm').onsubmit=async event=>{
   event.preventDefault();
+  const provider=el('aiProvider').value, remote=!['local','claude'].includes(provider);
+  const label=el('aiProvider').selectedOptions[0].textContent;
+  if(remote&&!confirm('Gửi câu hỏi, trạng thái worker, số lần thử và lý do tạm dừng tới '+label+'? Hạn mức và phí phụ thuộc tài khoản đã đăng nhập.'))return;
   const request=++aiRequest, output=el('aiAnswer');
   el('aiAsk').disabled=true;
-  output.textContent='Đang phân tích trên VPS…';
+  output.textContent='Đang chuẩn bị · '+label+'…';
   try {
-    const {answer,context:c}=await post('ai',{question:el('aiQuestion').value});
+    const {answer,context:c,prompt}=await post('ai',{question:el('aiQuestion').value,provider,share:remote});
+    if(request!==aiRequest)return;
+    if(prompt){
+      output.textContent=prompt;
+      try{
+        await navigator.clipboard.writeText(prompt);
+        if(request===aiRequest)output.textContent='Đã sao chép. Dán vào Claude Code.\n\n'+prompt;
+      }catch{if(request===aiRequest)output.textContent='Sao chép thủ công nội dung sau vào Claude Code.\n\n'+prompt}
+      return;
+    }
     if(request===aiRequest)output.textContent=
       [c.status, (c.attempts??'—')+' lần thử', c.dashboard_worker_running?'Worker đang chạy':'Worker không chạy trên dashboard'].join(' · ')+'\n\n'+answer;
   } catch(error) {

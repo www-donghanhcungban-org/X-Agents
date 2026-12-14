@@ -12,12 +12,40 @@ from contextlib import closing
 AI_SLOT = threading.Lock()
 
 
+SUB_CLI = ("codex", "agy", "grok")
+
+
+def ask_subscription(provider, prompt):
+    # Never forward dashboard, cloud, API key or proxy environment variables.
+    env = {key: os.environ[key] for key in ("HOME", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+           if key in os.environ}
+    env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    script = pathlib.Path(__file__).with_name("ai-sub.sh").resolve()
+    with tempfile.TemporaryFile() as output:
+        subprocess.run(["bash", str(script), provider, "ask"], input=prompt.encode(),
+                       env=env, cwd="/", stdout=output, stderr=subprocess.DEVNULL,
+                       timeout=125, check=True)
+        output.seek(0)
+        answer = output.read(65537)
+        if len(answer) > 65536 or not answer.strip():
+            raise ValueError
+        return answer.decode().strip()
+
+
 def ask_local(data):
     question = data.get("question") if isinstance(data, dict) else None
     if not isinstance(question, str) or not 1 <= len(question.strip()) <= 600:
         raise ValueError("Nhập câu hỏi từ 1 đến 600 ký tự.")
     backend = os.getenv("LOCAL_AI")
-    if backend not in ("1", "loopback"):
+    provider = data.get("provider", "local")
+    if provider in SUB_CLI:
+        if provider not in os.getenv("AI_SUBS", "").split(","):
+            return 503, {"error": "CLI chưa bật. Kiểm tra AI_SUBS và hướng dẫn đăng nhập."}
+        if data.get("share") is not True:
+            raise ValueError("Cần đồng ý gửi câu hỏi và trạng thái đến nhà cung cấp.")
+    elif provider not in ("local", "claude"):
+        raise ValueError("Nhà cung cấp không hợp lệ.")
+    elif provider == "local" and backend not in ("1", "loopback"):
         return 503, {"error": "AI chưa bật. Xem hướng dẫn compose.ai.yaml trong README."}
     if not AI_SLOT.acquire(blocking=False):
         return 429, {"error": "AI đang trả lời. Vui lòng thử lại sau."}
@@ -43,6 +71,15 @@ def ask_local(data):
             "paused cần kiểm tra hạn mức, trạng thái và xác nhận chi phí trước khi tiếp tục. "
             + json.dumps(context)
         )
+        prompt = system + "\nCâu hỏi: " + question.strip()
+        if provider == "claude":
+            return 200, {"prompt": prompt}
+        if provider in SUB_CLI:
+            try:
+                answer = ask_subscription(provider, prompt)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return 503, {"error": "CLI không trả lời. Kiểm tra cài đặt, đăng nhập và hạn mức. Không chuyển dịch vụ."}
+            return 200, {"answer": answer, "context": context}
         payload = {"model": "qwen3:1.7b", "stream": False, "think": False,
                    "options": {"num_ctx": 2048, "num_predict": 256, "temperature": 0.2},
                    "messages": [{"role": "system", "content": system},
